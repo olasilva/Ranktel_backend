@@ -16,7 +16,7 @@ const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 
 r.get('/health', (_req, res) => res.json({ ok: true }));
 
-const cfg = () => ({ shippingFee: shippingFee(), paystack: paystack.paystackEnabled(), pickup: 'Kurudu, Abuja FCT' });
+const cfg = () => ({ shippingFee: shippingFee(), freeDeliveryThreshold: v.FREE_DELIVERY_THRESHOLD, paystack: paystack.paystackEnabled(), pickup: 'Kurudu, Abuja FCT' });
 r.get('/config', (_req, res) => res.json(cfg()));
 r.get('/home', (_req, res) => res.json({ arrivals: ARRIVALS }));
 
@@ -28,7 +28,7 @@ class AuthServiceError extends Error {
   }
 }
 const userRole = (user) => user.user_metadata?.role || (process.env.ADMIN_EMAIL && user.email?.toLowerCase() === process.env.ADMIN_EMAIL.toLowerCase() ? 'admin' : 'customer');
-const authResult = (session, user) => ({ token: session.access_token, user: { id: user.id, email: user.email, name: user.user_metadata?.name || user.user_metadata?.full_name || '', full_name: user.user_metadata?.full_name || user.user_metadata?.name || '', role: userRole(user), branch_id: user.user_metadata?.branch_id || null, branch_name: user.user_metadata?.branch_name || null } });
+const authResult = (session, user) => ({ token: session.access_token, user: { id: user.id, email: user.email, name: user.user_metadata?.name || user.user_metadata?.full_name || '', full_name: user.user_metadata?.full_name || user.user_metadata?.name || '', phone: user.user_metadata?.phone || '', role: userRole(user), branch_id: user.user_metadata?.branch_id || null, branch_name: user.user_metadata?.branch_name || null } });
 const getUser = async (req) => {
   if (!supabase) return null;
   const token = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -81,7 +81,7 @@ r.post('/auth/register', wrap(async (req, res) => {
   if (!supabase) return authUnavailable(res);
   const { data, error } = v.authCredentials(req.body);
   if (error) return res.status(400).json({ error });
-  const created = await supabase.auth.admin.createUser({ email: data.email, password: data.password, email_confirm: true, user_metadata: { name: data.name } });
+  const created = await supabase.auth.admin.createUser({ email: data.email, password: data.password, email_confirm: true, user_metadata: { name: data.name, phone: data.phone || null } });
   if (created.error) return res.status(400).json({ error: created.error.message });
   const signedIn = await supabase.auth.signInWithPassword({ email: data.email, password: data.password });
   if (signedIn.error) return res.status(502).json({ error: 'Account created, but sign-in failed. Please sign in again.' });
@@ -268,7 +268,7 @@ r.post('/orders', wrap(async (req, res) => {
   await productOverridesReady;
   const user = await getUser(req);
   if (!user) return res.status(401).json({ error: 'Sign in required before checkout.' });
-  const { data, error } = v.order(req.body, shippingFee());
+  const { data, error } = v.order(req.body, shippingFee(), v.FREE_DELIVERY_THRESHOLD);
   if (error) return res.status(400).json({ error });
   if (data.payment === 'paystack' && !paystack.paystackEnabled()) return res.status(503).json({ error: 'Online payment is not available right now. Choose Pay at Store or try again later.' });
   const orderNo = 'RK-' + crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -301,12 +301,14 @@ r.get('/orders/incoming', requireStaff, wrap(async (_req, res) => {
 r.patch('/orders/:orderNo/status', requireStaff, wrap(async (req, res) => {
   const { status, location, eta, note } = req.body || {};
   if (!TRACKING_STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${TRACKING_STATUSES.join(', ')}` });
+  const changes = v.trackingChanges({ location, eta, note });
+  if (changes.error) return res.status(400).json({ error: changes.error });
   const current = await find('orders', (order) => order.orderNo === req.params.orderNo);
   if (!current) return res.status(404).json({ error: 'Order not found.' });
   const row = await update('orders', (order) => order.orderNo === req.params.orderNo, {
     status,
     processedBy: req.user.id,
-    tracking: updateTracking(current.tracking, status, { location, eta, note })
+    tracking: updateTracking(current.tracking, status, changes.data)
   });
   publish(row.trackingId, publicTracking(row));
   res.json(row);
@@ -411,16 +413,13 @@ r.post('/admin/reviews/:id/approve', adminOnly, wrap(async (req, res) => {
 r.post('/admin/orders/:orderNo/status', adminOnly, wrap(async (req, res) => {
   const { status, location, eta, note } = req.body || {};
   if (!TRACKING_STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${TRACKING_STATUSES.join(', ')}` });
-  if (location !== undefined && (location === null || typeof location !== 'object' || typeof location.label !== 'string' || location.label.length > 120)) {
-    return res.status(400).json({ error: 'location must be an object with a label of 120 characters or fewer.' });
-  }
-  if (eta !== undefined && eta !== null && (typeof eta !== 'string' || Number.isNaN(Date.parse(eta)))) return res.status(400).json({ error: 'eta must be an ISO date or null.' });
-  if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 300)) return res.status(400).json({ error: 'note must be 300 characters or fewer.' });
+  const changes = v.trackingChanges({ location, eta, note });
+  if (changes.error) return res.status(400).json({ error: changes.error });
   const current = await find('orders', (order) => order.orderNo === req.params.orderNo);
   if (!current) return res.status(404).json({ error: 'Not found' });
   const row = await update('orders', (o) => o.orderNo === req.params.orderNo, {
     status,
-    tracking: updateTracking(current.tracking, status, { location, eta, note })
+    tracking: updateTracking(current.tracking, status, changes.data)
   });
   publish(row.trackingId, publicTracking(row));
   res.json(row);

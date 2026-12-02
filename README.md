@@ -9,13 +9,17 @@ If the project already had a `products` table, apply `003_products_data_compatib
 as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 
 ## API
-- GET  /api/config                      shipping fee, Paystack on/off, pickup location
+- GET  /api/config                      shipping fee, free-delivery threshold, Paystack on/off, pickup location
 - GET  /api/home                        new arrivals for the home page
 - GET  /api/catalog?category=clothing|shoes|bags|accessories|sale&sub=&inStock=1&sort=newest|price-asc|price-desc&page=1&limit=8
 - GET  /api/products/:slug              product (any catalogue slug), reviews + related (Baggi only has reviews), config
 - POST /api/newsletter                  { email } (stores the subscriber; sending the 10% code/email is not wired yet)
 - POST /api/reviews                     { name, location?, size?, rating, title, body }  (held until approved)
 - POST /api/orders                      { items:[{slug,color,size,qty}], customer:{name,phone,email,address?,city?}, delivery:"pickup"|"ship", payment:"paystack"|"store" }
+- POST /api/auth/register                { name, email, phone?, password }
+- POST /api/auth/login                   { email, password }
+- GET  /api/auth/me                      current signed-in customer
+- GET  /api/orders/mine                  signed-in customer's orders and tracking details
 - GET  /api/orders/verify/:reference    confirms a Paystack payment and marks the order paid
 - GET  /api/orders/track/:trackingId    authenticated live-tracking snapshot for the buyer
 - GET  /api/orders/track/:trackingId/stream authenticated SSE stream for tracking updates
@@ -23,9 +27,14 @@ as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 - Admin (header x-admin-key): GET /api/admin/orders, GET /api/admin/reviews, POST /api/admin/reviews/:id/approve, POST /api/admin/orders/:orderNo/status
 
 Admin status updates accept `status`, and optionally `location: { label }`, `eta` (ISO date), and `note`.
+Staff status updates accept the same tracking fields. The customer dashboard polls order state every
+30 seconds while an order is active; location is an operator-entered label, not live GPS.
 Allowed tracking statuses are `paid`, `processing`, `ready_for_pickup`, `shipped`, `in_transit`,
 `out_for_delivery`, `completed`, and `cancelled`. Buyers receive the current state and history
 through the snapshot endpoint and immediately receive changes over Server-Sent Events.
+
+Shipping charges are calculated by the API. Shipping is free at or above the configured
+`freeDeliveryThreshold` returned by `/api/config`; the checkout UI uses that same value.
 
 ## Admin and staff inventory
 

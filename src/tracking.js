@@ -17,7 +17,7 @@ export const initialTracking = (status, at = new Date().toISOString()) => ({
   eta: null,
   note: null,
   updatedAt: at,
-  history: [{ status, at, location: null, note: null }]
+  history: [{ status, at, location: null, eta: null, note: null }]
 });
 
 export const updateTracking = (current, status, changes = {}) => {
@@ -31,8 +31,8 @@ export const updateTracking = (current, status, changes = {}) => {
     updatedAt: at
   };
   const history = Array.isArray(current?.history) ? current.history : [];
-  if (!current || current.status !== status || changes.location !== undefined || changes.note !== undefined) {
-    next.history = [...history, { status, at, location: next.location, note: next.note }];
+  if (!current || current.status !== status || changes.location !== undefined || changes.eta !== undefined || changes.note !== undefined) {
+    next.history = [...history, { status, at, location: next.location, eta: next.eta, note: next.note }];
   } else {
     next.history = history;
   }
