@@ -1,4 +1,4 @@
-import { getProduct } from './products.js';
+import { COLORS, getProduct } from './products.js';
 const s = (v, max) => String(v ?? '').trim().slice(0, max);
 const phoneOk = (p) => /^[+\d][\d\s()-]{6,}$/.test(p);
 const emailOk = (e) => /^\S+@\S+\.\S+$/.test(e);
@@ -29,6 +29,7 @@ export function order(b = {}, shippingFee, freeDeliveryThreshold = FREE_DELIVERY
   for (const it of b.items) {
     const p = getProduct(it.slug);
     if (!p) return { error: 'An item in your bag is no longer available.' };
+    if (p.stock === 'out') return { error: `${p.name} is currently out of stock.` };
     const color = p.colors.find((c2) => c2.name === it.color);
     const size = p.sizes.find((z) => String(z.size) === String(it.size));
     const qty = Math.min(Math.max(parseInt(it.qty, 10) || 1, 1), 5);
@@ -40,6 +41,92 @@ export function order(b = {}, shippingFee, freeDeliveryThreshold = FREE_DELIVERY
   const shipping = delivery === 'ship' && subtotal < freeDeliveryThreshold ? shippingFee : 0;
   return { data: { customer, delivery, payment, items, subtotal, shipping, total: subtotal + shipping } };
 }
+
+const PRODUCT_CATEGORIES = ['clothing', 'shoes', 'bags', 'accessories'];
+const PRODUCT_SIZE_TYPES = ['alpha', 'waist', 'shoe', 'belt', 'one'];
+const FULFILLMENT_STATUSES = new Set(['processing', 'ready_for_pickup', 'shipped', 'in_transit', 'out_for_delivery', 'completed']);
+
+function productFields(body = {}, partial = false) {
+  const data = {};
+  const has = (key) => body[key] !== undefined;
+  if (!partial || has('name')) {
+    data.name = s(body.name, 120);
+    if (data.name.length < 2) return { error: 'Product name must be at least 2 characters.' };
+  }
+  if (!partial || has('category')) {
+    data.category = s(body.category || 'clothing', 30).toLowerCase();
+    if (!PRODUCT_CATEGORIES.includes(data.category)) return { error: 'Choose a valid product category.' };
+  }
+  if (!partial || has('price')) {
+    if (body.price === '' || body.price === null || body.price === undefined) return { error: 'Product price is required.' };
+    data.price = Number(body.price);
+    if (!Number.isFinite(data.price) || data.price < 0) return { error: 'Product price must be a non-negative number.' };
+  }
+  if (!partial || has('compareAt')) {
+    if (body.compareAt === '' || body.compareAt === null || body.compareAt === undefined) {
+      if (!partial || has('compareAt')) data.compareAt = null;
+    } else {
+      data.compareAt = Number(body.compareAt);
+      if (!Number.isFinite(data.compareAt) || data.compareAt < 0) return { error: 'Compare-at price must be a non-negative number.' };
+    }
+  }
+  if (!partial || has('stock')) {
+    data.stock = s(body.stock || 'in', 10);
+    if (!['in', 'low', 'out'].includes(data.stock)) return { error: 'Stock must be in, low or out.' };
+  }
+  for (const [field, max, fallback] of [
+    ['kicker', 80, 'Ranktel collection'],
+    ['spec', 200, ''],
+    ['blurb', 1000, '']
+  ]) {
+    if (!partial || has(field)) data[field] = s(body[field] ?? fallback, max);
+  }
+  if (!partial || has('image_url')) {
+    const imageUrl = s(body.image_url, 2048);
+    if (imageUrl && (
+      (!/^https?:\/\/\S+$/i.test(imageUrl) && !/^\/?[A-Za-z0-9._/-]+$/.test(imageUrl))
+      || imageUrl.includes('..')
+    )) {
+      return { error: 'Image must be an HTTP(S) URL or an image path.' };
+    }
+    data.image_url = imageUrl || null;
+    data.img = imageUrl || 'clothes.png';
+  }
+  if (!partial || has('colors')) {
+    const rawColors = Array.isArray(body.colors) ? body.colors : String(body.colors || 'black').split(',');
+    const colors = [...new Set(rawColors.map((color) => s(color, 24).toLowerCase()).filter(Boolean))];
+    if (!colors.length || colors.some((color) => !Object.hasOwn(COLORS, color))) {
+      return { error: `Colors must use supported names: ${Object.keys(COLORS).join(', ')}.` };
+    }
+    data.colors = colors;
+  }
+  if (!partial || has('sizeType')) {
+    const category = data.category || s(body.category, 30) || 'clothing';
+    const defaultSizeType = { clothing: 'alpha', shoes: 'shoe', bags: 'one', accessories: 'belt' }[category];
+    data.sizeType = s(body.sizeType || defaultSizeType, 20);
+    if (!PRODUCT_SIZE_TYPES.includes(data.sizeType)) return { error: 'Choose a valid size type.' };
+  }
+  const rangeStart = body.rangeStart ?? body.range?.[0];
+  const rangeEnd = body.rangeEnd ?? body.range?.[1];
+  if (data.sizeType === 'shoe' || (partial && has('rangeStart')) || (partial && has('rangeEnd'))) {
+    const start = Number(rangeStart ?? 36);
+    const end = Number(rangeEnd ?? 46);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end <= start || end > 100) {
+      return { error: 'Shoe size range must contain valid ascending whole numbers.' };
+    }
+    data.range = [start, end];
+  }
+  return { data };
+}
+
+export const adminProduct = (body) => productFields(body);
+export const adminProductPatch = (body) => productFields(body, true);
+export const orderPaymentStatusError = (order, status) => {
+  if (status === 'paid' && order.status !== 'paid') return 'Confirm payment through Paystack verification or the store-payment confirmation action.';
+  if (['pending_payment', 'awaiting_store_payment'].includes(status) && order.status !== status) return 'Payment status can only be changed through the payment confirmation flow.';
+  if (FULFILLMENT_STATUSES.has(status) && !['paid', ...FULFILLMENT_STATUSES].includes(order.status)) return 'Payment must be confirmed before fulfillment.';
+  return null;
+};
 
 export const email = (e) => { const x = s(e, 150).toLowerCase(); return emailOk(x) ? { data: x } : { error: 'Please enter a valid email address.' }; };
 

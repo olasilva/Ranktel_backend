@@ -13,12 +13,17 @@ const referralReward = () => Number(process.env.REFERRAL_REWARD || 1000);
 const origin = () => (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',')[0];
 const adminOnly = (req, res, next) => (process.env.ADMIN_KEY && req.get('x-admin-key') === process.env.ADMIN_KEY ? next() : res.status(401).json({ error: 'Unauthorized' }));
 const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+const archivedProductSlugs = new Set();
+const activeCatalog = () => CATALOG.filter((product) => !archivedProductSlugs.has(product.slug));
 
 r.get('/health', (_req, res) => res.json({ ok: true }));
 
 const cfg = () => ({ shippingFee: shippingFee(), freeDeliveryThreshold: v.FREE_DELIVERY_THRESHOLD, paystack: paystack.paystackEnabled(), pickup: 'Kurudu, Abuja FCT' });
 r.get('/config', (_req, res) => res.json(cfg()));
-r.get('/home', (_req, res) => res.json({ arrivals: ARRIVALS }));
+r.get('/home', wrap(async (_req, res) => {
+  await productOverridesReady;
+  res.json({ arrivals: ARRIVALS.filter((product) => !archivedProductSlugs.has(product.slug)) });
+}));
 
 const authUnavailable = (res) => res.status(503).json({ error: 'Accounts are not available right now. Please try again later.' });
 class AuthServiceError extends Error {
@@ -71,10 +76,17 @@ const publicTracking = (order) => ({
   tracking: order.tracking || initialTracking(order.status, order.createdAt)
 });
 const productOverridesReady = list('products')
-  .then((rows) => rows.filter((row) => !row.archived).forEach((row) => {
-    applyProductOverride(row);
-    if (!getProduct(row.slug)) registerProduct(row);
-  }))
+  .then((rows) => [...rows]
+    .sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0))
+    .forEach((row) => {
+      if (row.archived) {
+        archivedProductSlugs.add(row.slug);
+        return;
+      }
+      archivedProductSlugs.delete(row.slug);
+      applyProductOverride(row);
+      if (!getProduct(row.slug)) registerProduct(row);
+    }))
   .catch((error) => console.error('Could not load product overrides:', error.message));
 
 r.post('/auth/register', wrap(async (req, res) => {
@@ -174,7 +186,8 @@ r.get('/catalog', wrap(async (req, res) => {
   await productOverridesReady;
   const cat = String(req.query.category || 'clothing');
   if (!['clothing', 'shoes', 'bags', 'accessories', 'sale'].includes(cat)) return res.status(400).json({ error: 'Unknown category' });
-  const all = (cat === 'sale' ? CATALOG.filter((i) => i.compareAt) : CATALOG.filter((i) => i.category === cat));
+  const catalogue = activeCatalog();
+  const all = (cat === 'sale' ? catalogue.filter((i) => i.compareAt) : catalogue.filter((i) => i.category === cat));
   const sub = String(req.query.sub || '');
   let rows = all.filter((i) => (!sub || i.sub === sub) && (req.query.inStock !== '1' || stateOf(i) !== 'out'));
   const sort = String(req.query.sort || 'newest');
@@ -188,10 +201,12 @@ r.get('/catalog', wrap(async (req, res) => {
 
 r.get('/products/:slug', wrap(async (req, res) => {
   await productOverridesReady;
+  if (archivedProductSlugs.has(req.params.slug)) return res.status(404).json({ error: 'Product not found' });
   const product = getProduct(req.params.slug);
   if (!product) return res.status(404).json({ error: 'Product not found' });
   if (product.slug !== MAIN.slug) {
-    const same = CATALOG.filter((i) => i.category === CATALOG.find((x) => x.slug === product.slug).category && i.slug !== product.slug).slice(0, 4);
+    const catalogue = activeCatalog();
+    const same = catalogue.filter((i) => i.category === catalogue.find((x) => x.slug === product.slug)?.category && i.slug !== product.slug).slice(0, 4);
     return res.json({ product, reviews: [], related: { alike: same.map((i) => ({ slug: i.slug, tag: i.kicker, series: i.spec || '', name: i.name, price: i.price, img: i.img })) }, config: cfg() });
   }
   const stored = (await list('reviews')).filter((x) => x.approved);
@@ -209,11 +224,29 @@ const inventoryProduct = (item) => ({
   image_url: item.image_url || item.img || null
 });
 
+const adminProductView = (product) => ({
+  id: product.id || product.slug,
+  slug: product.slug,
+  name: product.name,
+  category: product.category || 'clothing',
+  price: Number(product.price) || 0,
+  compareAt: product.compareAt ?? null,
+  stock: product.stock || 'in',
+  kicker: product.kicker || product.eyebrow || 'Ranktel collection',
+  spec: product.spec || '',
+  blurb: product.blurb || product.description || '',
+  image_url: product.image_url || product.img || product.images?.[0] || '',
+  colors: (product.colors || ['black']).map((color) => typeof color === 'string' ? color : color.name).filter(Boolean),
+  sizeType: product.sizeType || (product.sizeChart ? 'waist' : null) || { clothing: 'alpha', shoes: 'shoe', bags: 'one', accessories: 'belt' }[product.category] || 'alpha',
+  rangeStart: product.range?.[0] || 36,
+  rangeEnd: product.range?.[1] || 46
+});
+
 r.get('/products', requireStaff, wrap(async (_req, res) => {
   await productOverridesReady;
   const stored = (await list('products')).filter((item) => !item.archived);
   const storedSlugs = new Set(stored.map((item) => item.slug));
-  const catalogue = CATALOG.filter((item) => !storedSlugs.has(item.slug)).map(inventoryProduct);
+  const catalogue = activeCatalog().filter((item) => !storedSlugs.has(item.slug)).map(inventoryProduct);
   res.json([...stored.map(inventoryProduct), ...catalogue]);
 }));
 
@@ -268,6 +301,7 @@ r.post('/orders', wrap(async (req, res) => {
   await productOverridesReady;
   const user = await getUser(req);
   if (!user) return res.status(401).json({ error: 'Sign in required before checkout.' });
+  if (Array.isArray(req.body?.items) && req.body.items.some((item) => archivedProductSlugs.has(item.slug))) return res.status(400).json({ error: 'An item in your bag is no longer available.' });
   const { data, error } = v.order(req.body, shippingFee(), v.FREE_DELIVERY_THRESHOLD);
   if (error) return res.status(400).json({ error });
   if (data.payment === 'paystack' && !paystack.paystackEnabled()) return res.status(503).json({ error: 'Online payment is not available right now. Choose Pay at Store or try again later.' });
@@ -305,6 +339,8 @@ r.patch('/orders/:orderNo/status', requireStaff, wrap(async (req, res) => {
   if (changes.error) return res.status(400).json({ error: changes.error });
   const current = await find('orders', (order) => order.orderNo === req.params.orderNo);
   if (!current) return res.status(404).json({ error: 'Order not found.' });
+  const paymentError = v.orderPaymentStatusError(current, status);
+  if (paymentError) return res.status(409).json({ error: paymentError });
   const row = await update('orders', (order) => order.orderNo === req.params.orderNo, {
     status,
     processedBy: req.user.id,
@@ -352,7 +388,7 @@ r.get('/referrals', requireUser, wrap(async (req, res) => {
 async function markPaidIfValid(tx) {
   const order = await find('orders', (o) => o.orderNo === tx.reference);
   if (!order) return null;
-  if (tx.status === 'success' && tx.amount === order.total * 100 && tx.currency === 'NGN') {
+  if (order.payment === 'paystack' && tx.status === 'success' && tx.amount === order.total * 100 && tx.currency === 'NGN') {
     if (order.status === 'paid') return order;
     const next = await update('orders', (o) => o.orderNo === tx.reference, { status: 'paid', paidAt: new Date().toISOString(), tracking: updateTracking(order.tracking, 'paid') });
     publish(next.trackingId, publicTracking(next));
@@ -375,26 +411,61 @@ r.post('/webhooks/paystack', wrap(async (req, res) => {
   res.sendStatus(200);
 }));
 
+r.post('/admin/orders/:orderNo/confirm', adminOnly, wrap(async (req, res) => {
+  const current = await find('orders', (order) => order.orderNo === req.params.orderNo);
+  if (!current) return res.status(404).json({ error: 'Order not found.' });
+  if (current.payment !== 'store' || current.status !== 'awaiting_store_payment') {
+    return res.status(409).json({ error: 'Only store-payment orders awaiting payment can be confirmed here.' });
+  }
+  const paidAt = new Date().toISOString();
+  const row = await update('orders', (order) => order.orderNo === current.orderNo, {
+    status: 'paid',
+    paidAt,
+    paymentConfirmedBy: 'admin',
+    tracking: updateTracking(current.tracking, 'paid', { note: 'Payment confirmed at store.' })
+  });
+  publish(row.trackingId, publicTracking(row));
+  res.json(row);
+}));
+
 r.get('/admin/orders', adminOnly, wrap(async (_req, res) => res.json(await list('orders'))));
 r.get('/admin/products', adminOnly, wrap(async (_req, res) => {
   await productOverridesReady;
-  res.json([MAIN, ...CATALOG.filter((product) => product.slug !== MAIN.slug)].map((product) => ({ ...product, colors: undefined })));
+  const products = [
+    ...(!archivedProductSlugs.has(MAIN.slug) ? [MAIN] : []),
+    ...activeCatalog().filter((product) => product.slug !== MAIN.slug)
+  ];
+  res.json(products.map(adminProductView));
+}));
+r.post('/admin/products', adminOnly, wrap(async (req, res) => {
+  const { data, error } = v.adminProduct(req.body);
+  if (error) return res.status(400).json({ error });
+  const slugBase = data.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'product';
+  const slug = `${slugBase}-${crypto.randomBytes(4).toString('hex')}`;
+  const row = await add('products', { slug, ...data });
+  archivedProductSlugs.delete(slug);
+  registerProduct(row);
+  res.status(201).json({ product: adminProductView(CATALOG.find((item) => item.slug === slug)) });
 }));
 r.patch('/admin/products/:slug', adminOnly, wrap(async (req, res) => {
   await productOverridesReady;
-  const product = [MAIN, ...CATALOG].find((item) => item.slug === req.params.slug);
+  const product = archivedProductSlugs.has(req.params.slug) ? null : [MAIN, ...CATALOG].find((item) => item.slug === req.params.slug);
   if (!product) return res.status(404).json({ error: 'Product not found.' });
-  const allowed = ['name', 'price', 'compareAt', 'category', 'sub', 'kicker', 'spec', 'stock'];
-  const patch = {};
-  for (const key of allowed) {
-    if (req.body?.[key] !== undefined) patch[key] = key === 'price' || key === 'compareAt' ? Number(req.body[key]) : req.body[key];
-  }
-  if (patch.price !== undefined && (!Number.isFinite(patch.price) || patch.price < 0)) return res.status(400).json({ error: 'Price must be a non-negative number.' });
-  if (patch.compareAt !== undefined && (!Number.isFinite(patch.compareAt) || patch.compareAt < 0)) return res.status(400).json({ error: 'Compare-at price must be a non-negative number.' });
-  if (patch.stock !== undefined && !['in', 'low', 'out'].includes(patch.stock)) return res.status(400).json({ error: 'Stock must be in, low or out.' });
-  Object.assign(product, patch);
+  const { data: patch, error } = v.adminProductPatch(req.body);
+  if (error) return res.status(400).json({ error });
+  applyProductOverride({ slug: product.slug, ...patch });
   await update('products', (item) => item.slug === product.slug, patch) || await add('products', { slug: product.slug, ...patch });
-  res.json({ product: { ...product, colors: undefined } });
+  res.json({ product: adminProductView(product) });
+}));
+r.delete('/admin/products/:slug', adminOnly, wrap(async (req, res) => {
+  await productOverridesReady;
+  const product = archivedProductSlugs.has(req.params.slug) ? null : [MAIN, ...CATALOG].find((item) => item.slug === req.params.slug);
+  if (!product) return res.status(404).json({ error: 'Product not found.' });
+  const existing = await find('products', (item) => item.slug === product.slug);
+  if (existing) await update('products', (item) => item.id === existing.id, { archived: true });
+  else await add('products', { slug: product.slug, archived: true });
+  archivedProductSlugs.add(product.slug);
+  res.json({ ok: true, slug: product.slug });
 }));
 r.get('/admin/subscribers', adminOnly, wrap(async (_req, res) => res.json(await list('subscribers'))));
 r.post('/admin/outreach', adminOnly, wrap(async (req, res) => {
@@ -417,6 +488,8 @@ r.post('/admin/orders/:orderNo/status', adminOnly, wrap(async (req, res) => {
   if (changes.error) return res.status(400).json({ error: changes.error });
   const current = await find('orders', (order) => order.orderNo === req.params.orderNo);
   if (!current) return res.status(404).json({ error: 'Not found' });
+  const paymentError = v.orderPaymentStatusError(current, status);
+  if (paymentError) return res.status(409).json({ error: paymentError });
   const row = await update('orders', (o) => o.orderNo === req.params.orderNo, {
     status,
     tracking: updateTracking(current.tracking, status, changes.data)

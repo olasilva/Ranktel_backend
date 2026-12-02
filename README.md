@@ -24,10 +24,15 @@ as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 - GET  /api/orders/track/:trackingId    authenticated live-tracking snapshot for the buyer
 - GET  /api/orders/track/:trackingId/stream authenticated SSE stream for tracking updates
 - POST /api/webhooks/paystack           set this URL in the Paystack dashboard (signature verified)
-- Admin (header x-admin-key): GET /api/admin/orders, GET /api/admin/reviews, POST /api/admin/reviews/:id/approve, POST /api/admin/orders/:orderNo/status
+- Admin (header x-admin-key): GET/POST /api/admin/products, PATCH/DELETE /api/admin/products/:slug, GET /api/admin/orders, POST /api/admin/orders/:orderNo/status, POST /api/admin/orders/:orderNo/confirm, GET /api/admin/reviews, POST /api/admin/reviews/:id/approve
 
+Admin product creation and updates accept `name`, `category`, `price`, optional `compareAt`, `stock`
+(`in`, `low`, `out`), `kicker`, `spec`, `blurb`, `colors`, `sizeType`, shoe-size range, and
+`image_url`. Deletion archives a product, preserving order history while removing it from the store.
 Admin status updates accept `status`, and optionally `location: { label }`, `eta` (ISO date), and `note`.
-Staff status updates accept the same tracking fields. The customer dashboard polls order state every
+Use Paystack verification to confirm online payments; `/api/admin/orders/:orderNo/confirm` is only
+for in-store payments awaiting confirmation. Fulfillment status changes are rejected until payment
+is confirmed. Staff status updates accept the tracking fields. The customer dashboard polls order state every
 30 seconds while an order is active; location is an operator-entered label, not live GPS.
 Allowed tracking statuses are `paid`, `processing`, `ready_for_pickup`, `shipped`, `in_transit`,
 `out_for_delivery`, `completed`, and `cancelled`. Buyers receive the current state and history
@@ -35,6 +40,19 @@ through the snapshot endpoint and immediately receive changes over Server-Sent E
 
 Shipping charges are calculated by the API. Shipping is free at or above the configured
 `freeDeliveryThreshold` returned by `/api/config`; the checkout UI uses that same value.
+
+## Paystack setup
+
+The backend creates hosted Paystack checkout sessions, verifies transactions server-side,
+and handles signed `charge.success` webhooks. Start with a Paystack **test secret key**
+(`sk_test_...`) in the backend's local environment. For deployment, set `PAYSTACK_SECRET_KEY`
+in the Render service environment and redeploy; never put a secret key in Vercel or frontend
+code. Online checkout is enabled only when this value is a Paystack test or live secret key.
+
+Configure the Paystack webhook URL as
+`https://ranktel-backend.onrender.com/api/webhooks/paystack` and subscribe to `charge.success`.
+After setting the test key, `/api/config` should return `"paystack": true`; run test-mode
+transactions before replacing it with a live (`sk_live_...`) key after Paystack account approval.
 
 ## Admin and staff inventory
 

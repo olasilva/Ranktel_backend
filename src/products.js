@@ -82,23 +82,69 @@ export const CATALOG = [
 const bySlug = Object.fromEntries(CATALOG.map((i) => [i.slug, i]));
 export const applyProductOverride = (override = {}) => {
   const product = override.slug === MAIN.slug ? MAIN : bySlug[override.slug];
-  if (product) Object.assign(product, override);
+  if (product) {
+    if (product === MAIN) {
+      const currentColors = MAIN.colors;
+      const colorNames = Array.isArray(override.colors)
+        ? override.colors.map((color) => typeof color === 'string' ? color : color.name).filter(Boolean)
+        : currentColors.map((color) => typeof color === 'string' ? color : color.name);
+      Object.assign(MAIN, override, {
+        colors: colorNames.map((name) => currentColors.find((color) => color.name === name) || { name, ...COLORS[name] }),
+        ...(override.kicker ? { eyebrow: override.kicker } : {})
+      });
+      if (override.image_url || override.img) MAIN.images = [override.image_url || override.img];
+      if (override.stock) MAIN.stockNote = override.stock === 'out'
+        ? 'Currently out of stock.'
+        : override.stock === 'low'
+          ? 'Low stock — order soon.'
+          : 'In Stock — Ships within 24 hours from Lagos Hub.';
+      if (override.spec !== undefined || override.blurb !== undefined) {
+        const details = [MAIN.spec, MAIN.blurb].filter(Boolean).join('. ');
+        if (details) MAIN.accordions[0].body = `${details}.`;
+      }
+      const listing = bySlug[MAIN.slug];
+      Object.assign(listing, {
+        name: MAIN.name,
+        price: MAIN.price,
+        compareAt: MAIN.compareAt,
+        category: override.category || listing.category,
+        stock: MAIN.stock || listing.stock,
+        kicker: override.kicker || MAIN.eyebrow || listing.kicker,
+        spec: override.spec ?? listing.spec,
+        blurb: override.blurb ?? listing.blurb,
+        img: MAIN.image_url || MAIN.img || MAIN.images[0],
+        image_url: MAIN.image_url || MAIN.img || MAIN.images[0],
+        colors: colorNames
+      });
+      for (const arrival of ARRIVALS) {
+        if (arrival.slug === MAIN.slug) Object.assign(arrival, { name: listing.name, price: listing.price, img: listing.img, stockState: listing.stock || 'in' });
+      }
+    } else {
+      Object.assign(product, override);
+    }
+  }
 };
 export const registerProduct = (product = {}) => {
   if (!product.slug || bySlug[product.slug]) return;
+  const category = product.category || 'clothing';
+  const sizeType = product.sizeType || { clothing: 'alpha', shoes: 'shoe', bags: 'one', accessories: 'belt' }[category] || 'alpha';
+  const inventoryStock = Number(product.inventoryStock) || (product.stock === 'in' ? 20 : product.stock === 'low' ? 2 : 0);
   const item = {
-    category: product.category || 'clothing',
+    category,
     sub: product.sub || null,
     drop: Date.now(),
     slug: product.slug,
     name: product.name,
     kicker: product.kicker || 'Ranktel collection',
     spec: product.spec || '',
+    blurb: product.blurb || product.description || '',
     price: Number(product.price) || 0,
     colors: Array.isArray(product.colors) && product.colors.length ? product.colors : ['black'],
     img: product.img || product.image_url || 'clothes.png',
-    stock: product.inventoryStock > 0 ? 'in' : 'out',
-    inventoryStock: Number(product.inventoryStock) || 0,
+    stock: ['in', 'low', 'out'].includes(product.stock) ? product.stock : inventoryStock > 0 ? 'in' : 'out',
+    inventoryStock,
+    sizeType,
+    range: Array.isArray(product.range) ? product.range : sizeType === 'shoe' ? [36, 46] : undefined,
     compareAt: product.compareAt,
     image_url: product.image_url || product.img || null
   };

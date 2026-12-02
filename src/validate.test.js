@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAIN } from './products.js';
-import { authCredentials, FREE_DELIVERY_THRESHOLD, order, trackingChanges } from './validate.js';
+import {
+  adminProduct,
+  adminProductPatch,
+  authCredentials,
+  FREE_DELIVERY_THRESHOLD,
+  order,
+  orderPaymentStatusError,
+  trackingChanges
+} from './validate.js';
 import { initialTracking, updateTracking } from './tracking.js';
+import { paystackEnabled } from './paystack.js';
 
 const customer = {
   name: 'Ranktel Buyer',
@@ -43,10 +52,52 @@ test('tracking updates accept clearing fields and reject invalid locations', () 
   assert.match(trackingChanges({ location: { label: '   ' } }).error, /location must be null/i);
 });
 
+test('admin product validation accepts supported details and rejects invalid product data', () => {
+  const product = adminProduct({
+    name: 'Canvas Weekender',
+    category: 'bags',
+    price: '42000',
+    stock: 'in',
+    colors: 'black, indigo',
+    sizeType: 'one',
+    blurb: 'A durable travel bag.'
+  });
+  assert.equal(product.data.price, 42000);
+  assert.deepEqual(product.data.colors, ['black', 'indigo']);
+  assert.equal(product.data.blurb, 'A durable travel bag.');
+  assert.match(adminProductPatch({ colors: 'not-a-color' }).error, /supported names/i);
+  assert.match(adminProduct({ name: 'Bad Price', price: -1 }).error, /non-negative/i);
+  assert.match(adminProduct({ name: 'Bad Range', category: 'shoes', price: 100, sizeType: 'shoe', rangeStart: 45, rangeEnd: 36 }).error, /ascending/i);
+});
+
+test('fulfillment status cannot bypass payment confirmation', () => {
+  assert.match(orderPaymentStatusError({ status: 'pending_payment' }, 'paid'), /confirm payment/i);
+  assert.match(orderPaymentStatusError({ status: 'awaiting_store_payment' }, 'processing'), /payment must be confirmed/i);
+  assert.match(orderPaymentStatusError({ status: 'paid' }, 'awaiting_store_payment'), /payment status can only be changed/i);
+  assert.equal(orderPaymentStatusError({ status: 'paid' }, 'processing'), null);
+});
+
 test('ETA changes are recorded in order tracking history', () => {
   const eta = '2026-12-03T10:00:00.000Z';
   const tracking = updateTracking(initialTracking('paid'), 'paid', { eta });
   assert.equal(tracking.eta, eta);
   assert.equal(tracking.history.length, 2);
   assert.equal(tracking.history.at(-1).eta, eta);
+});
+
+test('Paystack is enabled only with a test or live secret key', () => {
+  const previous = process.env.PAYSTACK_SECRET_KEY;
+  try {
+    delete process.env.PAYSTACK_SECRET_KEY;
+    assert.equal(paystackEnabled(), false);
+    process.env.PAYSTACK_SECRET_KEY = 'pk_test_public';
+    assert.equal(paystackEnabled(), false);
+    process.env.PAYSTACK_SECRET_KEY = 'sk_test_example';
+    assert.equal(paystackEnabled(), true);
+    process.env.PAYSTACK_SECRET_KEY = 'sk_live_example';
+    assert.equal(paystackEnabled(), true);
+  } finally {
+    if (previous === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = previous;
+  }
 });
