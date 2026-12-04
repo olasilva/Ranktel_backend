@@ -1,28 +1,81 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MAIN, LOOK, ALIKE, ARRIVALS, CATALOG, SUBS, SEED_REVIEWS, getProduct, pub, stateOf, applyProductOverride, registerProduct } from './products.js';
-import { add, update, list, find } from './store.js';
+import { add, update, remove, list, find } from './store.js';
 import * as v from './validate.js';
 import * as paystack from './paystack.js';
-import { supabase } from './supabase.js';
+import { supabase, supabaseAuth } from './supabase.js';
 import { TRACKING_STATUSES, initialTracking, updateTracking, subscribe, publish } from './tracking.js';
 
 const r = Router();
 const shippingFee = () => Number(process.env.SHIPPING_FEE || 0);
 const referralReward = () => Number(process.env.REFERRAL_REWARD || 1000);
 const origin = () => (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',')[0];
-const adminOnly = (req, res, next) => (process.env.ADMIN_KEY && req.get('x-admin-key') === process.env.ADMIN_KEY ? next() : res.status(401).json({ error: 'Unauthorized' }));
 const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 const archivedProductSlugs = new Set();
 const activeCatalog = () => CATALOG.filter((product) => !archivedProductSlugs.has(product.slug));
+const uploadsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'uploads');
+const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function multipartImage(body, contentType) {
+  const boundary = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+  const boundaryValue = boundary?.[1] || boundary?.[2]?.trim();
+  if (!boundaryValue || boundaryValue.length > 70) return null;
+  const delimiter = Buffer.from(`--${boundaryValue}`);
+  const separator = Buffer.from('\r\n--' + boundaryValue);
+  let cursor = body.indexOf(delimiter);
+  while (cursor !== -1) {
+    cursor += delimiter.length;
+    if (body.subarray(cursor, cursor + 2).toString() === '--') break;
+    if (body.subarray(cursor, cursor + 2).toString() === '\r\n') cursor += 2;
+    const headerEnd = body.indexOf(Buffer.from('\r\n\r\n'), cursor);
+    if (headerEnd === -1) return null;
+    const headers = body.toString('latin1', cursor, headerEnd);
+    const dataStart = headerEnd + 4;
+    const nextPart = body.indexOf(separator, dataStart);
+    if (nextPart === -1) return null;
+    if (/content-disposition:\s*form-data;[^\r\n]*filename=/i.test(headers)) {
+      const type = headers.match(/content-type:\s*([^\r\n]+)/i)?.[1]?.trim().toLowerCase();
+      if (!imageTypes.has(type)) return null;
+      return { image: body.subarray(dataStart, nextPart), contentType: type };
+    }
+    cursor = nextPart + 2;
+  }
+  return null;
+}
+
+const validImage = (image, type) => ({
+  'image/jpeg': image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff,
+  'image/png': image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  'image/webp': image.toString('ascii', 0, 4) === 'RIFF' && image.toString('ascii', 8, 12) === 'WEBP'
+})[type];
 
 r.get('/health', (_req, res) => res.json({ ok: true }));
 
-const cfg = () => ({ shippingFee: shippingFee(), freeDeliveryThreshold: v.FREE_DELIVERY_THRESHOLD, paystack: paystack.paystackEnabled(), pickup: 'Kurudu, Abuja FCT' });
+const pickup = 'Kurudu, Abuja FCT';
+const cfg = () => ({
+  shippingFee: shippingFee(),
+  freeDeliveryThreshold: v.FREE_DELIVERY_THRESHOLD,
+  paystack: paystack.paystackEnabled(),
+  pickup,
+  pickupMapUrl: process.env.PICKUP_MAP_URL || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(pickup)}`
+});
+const getPublicUpdates = async () => (await list('updates'))
+  .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0));
 r.get('/config', (_req, res) => res.json(cfg()));
+r.get('/updates', wrap(async (_req, res) => {
+  res.json({ updates: await getPublicUpdates() });
+}));
 r.get('/home', wrap(async (_req, res) => {
   await productOverridesReady;
-  res.json({ arrivals: ARRIVALS.filter((product) => !archivedProductSlugs.has(product.slug)) });
+  res.json({
+    arrivals: ARRIVALS.filter((product) => !archivedProductSlugs.has(product.slug)),
+    updates: await getPublicUpdates(),
+    pickupMapUrl: cfg().pickupMapUrl
+  });
 }));
 
 const authUnavailable = (res) => res.status(503).json({ error: 'Accounts are not available right now. Please try again later.' });
@@ -46,6 +99,14 @@ const getUser = async (req) => {
     throw new AuthServiceError(error);
   }
 };
+const adminOnly = wrap(async (req, res, next) => {
+  if (process.env.ADMIN_KEY && req.get('x-admin-key') === process.env.ADMIN_KEY) return next();
+  const user = await getUser(req);
+  if (!user) return res.status(401).json({ error: 'Sign in required.' });
+  if (userRole(user) !== 'admin') return res.status(403).json({ error: 'Admin access required.' });
+  req.user = user;
+  next();
+});
 const requireUser = wrap(async (req, res, next) => {
   const user = await getUser(req);
   if (!user) return res.status(401).json({ error: 'Sign in required.' });
@@ -90,22 +151,37 @@ const productOverridesReady = list('products')
   .catch((error) => console.error('Could not load product overrides:', error.message));
 
 r.post('/auth/register', wrap(async (req, res) => {
-  if (!supabase) return authUnavailable(res);
+  if (!supabase || !supabaseAuth) return authUnavailable(res);
   const { data, error } = v.authCredentials(req.body);
   if (error) return res.status(400).json({ error });
   const created = await supabase.auth.admin.createUser({ email: data.email, password: data.password, email_confirm: true, user_metadata: { name: data.name, phone: data.phone || null } });
-  if (created.error) return res.status(400).json({ error: created.error.message });
-  const signedIn = await supabase.auth.signInWithPassword({ email: data.email, password: data.password });
+  if (created.error) {
+    if (created.error.code === 'email_exists') return res.status(409).json({ error: 'An account with this email already exists. Please sign in instead.' });
+    if (created.error.code === 'weak_password' || created.error.status === 400) return res.status(400).json({ error: created.error.message });
+    console.error('Supabase account creation failed:', created.error.message);
+    return res.status(502).json({ error: 'Could not create your account right now. Please try again.' });
+  }
+  const signedIn = await supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password });
   if (signedIn.error) return res.status(502).json({ error: 'Account created, but sign-in failed. Please sign in again.' });
+  if (!signedIn.data.session) return res.status(502).json({ error: 'Account created, but sign-in did not return a session. Please sign in again.' });
   res.status(201).json(authResult(signedIn.data.session, signedIn.data.user));
 }));
 
 r.post('/auth/login', wrap(async (req, res) => {
-  if (!supabase) return authUnavailable(res);
+  if (!supabaseAuth) return authUnavailable(res);
   const { data, error } = v.authCredentials({ ...req.body, name: 'Account' });
   if (error) return res.status(400).json({ error });
-  const signedIn = await supabase.auth.signInWithPassword({ email: data.email, password: data.password });
-  if (signedIn.error) return res.status(401).json({ error: 'Email or password is incorrect.' });
+  const signedIn = await supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password });
+  if (signedIn.error) {
+    if (signedIn.error.code === 'invalid_credentials' || /invalid login credentials/i.test(signedIn.error.message)) {
+      return res.status(401).json({ error: 'Email or password is incorrect.' });
+    }
+    if (signedIn.error.code === 'email_not_confirmed') return res.status(403).json({ error: 'Please confirm your email before signing in.' });
+    if (signedIn.error.status === 429) return res.status(429).json({ error: 'Too many sign-in attempts. Please wait and try again.' });
+    console.error('Supabase sign-in failed:', signedIn.error.message);
+    return res.status(502).json({ error: 'Sign-in is temporarily unavailable. Please try again.' });
+  }
+  if (!signedIn.data.session) return res.status(502).json({ error: 'Sign-in did not return a session. Please try again.' });
   res.json(authResult(signedIn.data.session, signedIn.data.user));
 }));
 
@@ -429,6 +505,44 @@ r.post('/admin/orders/:orderNo/confirm', adminOnly, wrap(async (req, res) => {
 }));
 
 r.get('/admin/orders', adminOnly, wrap(async (_req, res) => res.json(await list('orders'))));
+r.get('/admin/updates', adminOnly, wrap(async (_req, res) => {
+  res.json({ updates: await getPublicUpdates() });
+}));
+r.post('/admin/updates', adminOnly, wrap(async (req, res) => {
+  const { data, error } = v.latestUpdate(req.body);
+  if (error) return res.status(400).json({ error });
+  const updateRow = await add('updates', data);
+  res.status(201).json({ update: updateRow });
+}));
+r.patch('/admin/updates/:id', adminOnly, wrap(async (req, res) => {
+  const { data, error } = v.latestUpdatePatch(req.body);
+  if (error) return res.status(400).json({ error });
+  const updateRow = await update('updates', (item) => item.id === req.params.id, { ...data, updatedAt: new Date().toISOString() });
+  if (!updateRow) return res.status(404).json({ error: 'Update not found.' });
+  res.json({ update: updateRow });
+}));
+r.delete('/admin/updates/:id', adminOnly, wrap(async (req, res) => {
+  const updateRow = await remove('updates', (item) => item.id === req.params.id);
+  if (!updateRow) return res.status(404).json({ error: 'Update not found.' });
+  res.json({ ok: true, id: updateRow.id });
+}));
+r.post('/admin/uploads', adminOnly, (req, res, next) => {
+  express.raw({ type: (request) => /^image\/|^multipart\/form-data/i.test(request.get('content-type') || ''), limit: '5mb' })(req, res, next);
+}, wrap(async (req, res) => {
+  const requestType = req.get('content-type') || '';
+  const upload = requestType.toLowerCase().startsWith('multipart/form-data')
+    ? multipartImage(req.body, requestType)
+    : { image: req.body, contentType: requestType.split(';')[0].trim().toLowerCase() };
+  if (!upload || !Buffer.isBuffer(upload.image) || !upload.image.length) return res.status(400).json({ error: 'Choose a JPEG, PNG, or WebP image file.' });
+  const { image, contentType } = upload;
+  if (!validImage(image, contentType)) return res.status(415).json({ error: 'Image content does not match JPEG, PNG, or WebP format.' });
+  const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[contentType];
+  const filename = `${crypto.randomUUID()}.${extension}`;
+  await fs.mkdir(uploadsDir, { recursive: true });
+  await fs.writeFile(path.join(uploadsDir, filename), image, { flag: 'wx' });
+  const apiOrigin = process.env.API_PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+  res.status(201).json({ image_url: `${apiOrigin.replace(/\/$/, '')}/uploads/${filename}` });
+}));
 r.get('/admin/products', adminOnly, wrap(async (_req, res) => {
   await productOverridesReady;
   const products = [

@@ -6,6 +6,8 @@ import {
   adminProductPatch,
   authCredentials,
   FREE_DELIVERY_THRESHOLD,
+  latestUpdate,
+  latestUpdatePatch,
   order,
   orderPaymentStatusError,
   trackingChanges
@@ -68,6 +70,15 @@ test('admin product validation accepts supported details and rejects invalid pro
   assert.match(adminProductPatch({ colors: 'not-a-color' }).error, /supported names/i);
   assert.match(adminProduct({ name: 'Bad Price', price: -1 }).error, /non-negative/i);
   assert.match(adminProduct({ name: 'Bad Range', category: 'shoes', price: 100, sizeType: 'shoe', rangeStart: 45, rangeEnd: 36 }).error, /ascending/i);
+});
+
+test('latest update validation supports create, partial edits, and image removal', () => {
+  const created = latestUpdate({ title: 'Holiday hours', body: 'We are open this weekend.', image_url: 'https://example.com/holiday.jpg' });
+  assert.equal(created.data.title, 'Holiday hours');
+  assert.equal(created.data.image_url, 'https://example.com/holiday.jpg');
+  assert.deepEqual(latestUpdatePatch({ image_url: '' }).data, { image_url: null });
+  assert.match(latestUpdatePatch({}).error, /provide a title, body, or image_url/i);
+  assert.match(latestUpdate({ title: 'Short', body: 'News', image_url: '../private.jpg' }).error, /image must be/i);
 });
 
 test('fulfillment status cannot bypass payment confirmation', () => {

@@ -46,6 +46,15 @@ const PRODUCT_CATEGORIES = ['clothing', 'shoes', 'bags', 'accessories'];
 const PRODUCT_SIZE_TYPES = ['alpha', 'waist', 'shoe', 'belt', 'one'];
 const FULFILLMENT_STATUSES = new Set(['processing', 'ready_for_pickup', 'shipped', 'in_transit', 'out_for_delivery', 'completed']);
 
+function imageUrl(value) {
+  const url = s(value, 2048);
+  if (url && (
+    (!/^https?:\/\/\S+$/i.test(url) && !/^\/?[A-Za-z0-9._/-]+$/.test(url))
+    || url.includes('..')
+  )) return { error: 'Image must be an HTTP(S) URL or an image path.' };
+  return { data: url || null };
+}
+
 function productFields(body = {}, partial = false) {
   const data = {};
   const has = (key) => body[key] !== undefined;
@@ -82,15 +91,10 @@ function productFields(body = {}, partial = false) {
     if (!partial || has(field)) data[field] = s(body[field] ?? fallback, max);
   }
   if (!partial || has('image_url')) {
-    const imageUrl = s(body.image_url, 2048);
-    if (imageUrl && (
-      (!/^https?:\/\/\S+$/i.test(imageUrl) && !/^\/?[A-Za-z0-9._/-]+$/.test(imageUrl))
-      || imageUrl.includes('..')
-    )) {
-      return { error: 'Image must be an HTTP(S) URL or an image path.' };
-    }
-    data.image_url = imageUrl || null;
-    data.img = imageUrl || 'clothes.png';
+    const result = imageUrl(body.image_url);
+    if (result.error) return result;
+    data.image_url = result.data;
+    data.img = result.data || 'clothes.png';
   }
   if (!partial || has('colors')) {
     const rawColors = Array.isArray(body.colors) ? body.colors : String(body.colors || 'black').split(',');
@@ -121,6 +125,28 @@ function productFields(body = {}, partial = false) {
 
 export const adminProduct = (body) => productFields(body);
 export const adminProductPatch = (body) => productFields(body, true);
+function updateFields(body = {}, partial = false) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Update data must be an object.' };
+  const data = {};
+  const has = (key) => body[key] !== undefined;
+  if (!partial || has('title')) {
+    data.title = s(body.title, 120);
+    if (data.title.length < 2) return { error: 'Update title must be at least 2 characters.' };
+  }
+  if (!partial || has('body')) {
+    data.body = s(body.body, 3000);
+    if (data.body.length < 2) return { error: 'Update body must be at least 2 characters.' };
+  }
+  if (!partial || has('image_url')) {
+    const result = imageUrl(body.image_url);
+    if (result.error) return result;
+    data.image_url = result.data;
+  }
+  if (partial && !Object.keys(data).length) return { error: 'Provide a title, body, or image_url to update.' };
+  return { data };
+}
+export const latestUpdate = (body) => updateFields(body);
+export const latestUpdatePatch = (body) => updateFields(body, true);
 export const orderPaymentStatusError = (order, status) => {
   if (status === 'paid' && order.status !== 'paid') return 'Confirm payment through Paystack verification or the store-payment confirmation action.';
   if (['pending_payment', 'awaiting_store_payment'].includes(status) && order.status !== status) return 'Payment status can only be changed through the payment confirmation flow.';

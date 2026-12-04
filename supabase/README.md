@@ -1,9 +1,9 @@
 # Supabase setup
 
 1. Create a Supabase project.
-2. Run [`migrations/001_initial.sql`](./migrations/001_initial.sql) in the Supabase SQL Editor.
+2. Run every SQL migration in [`migrations/`](./migrations/) in numeric order in the Supabase SQL Editor.
 3. Copy `.env.example` to `.env`.
-4. Set `SUPABASE_URL` and the project **service-role** key in `.env`.
+4. Set `SUPABASE_URL`, the project **anon/public** key, and the **service-role** key in `.env`.
 5. Start the API with `npm run dev`.
 
 The backend uses Supabase when both variables are configured. If they are blank,

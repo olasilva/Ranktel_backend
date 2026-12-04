@@ -11,6 +11,7 @@ as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 ## API
 - GET  /api/config                      shipping fee, free-delivery threshold, Paystack on/off, pickup location
 - GET  /api/home                        new arrivals for the home page
+- GET  /api/updates                     latest customer-facing updates
 - GET  /api/catalog?category=clothing|shoes|bags|accessories|sale&sub=&inStock=1&sort=newest|price-asc|price-desc&page=1&limit=8
 - GET  /api/products/:slug              product (any catalogue slug), reviews + related (Baggi only has reviews), config
 - POST /api/newsletter                  { email } (stores the subscriber; sending the 10% code/email is not wired yet)
@@ -24,11 +25,24 @@ as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 - GET  /api/orders/track/:trackingId    authenticated live-tracking snapshot for the buyer
 - GET  /api/orders/track/:trackingId/stream authenticated SSE stream for tracking updates
 - POST /api/webhooks/paystack           set this URL in the Paystack dashboard (signature verified)
-- Admin (header x-admin-key): GET/POST /api/admin/products, PATCH/DELETE /api/admin/products/:slug, GET /api/admin/orders, POST /api/admin/orders/:orderNo/status, POST /api/admin/orders/:orderNo/confirm, GET /api/admin/reviews, POST /api/admin/reviews/:id/approve
+- Admin (admin Supabase bearer token or header x-admin-key): GET/POST /api/admin/products, PATCH/DELETE /api/admin/products/:slug, POST /api/admin/uploads, GET/POST /api/admin/updates, PATCH/DELETE /api/admin/updates/:id, GET /api/admin/orders, POST /api/admin/orders/:orderNo/status, POST /api/admin/orders/:orderNo/confirm, GET /api/admin/reviews, POST /api/admin/reviews/:id/approve
+
+Latest updates accept `title`, `body`, and an optional `image_url` when created or edited.
+The public endpoint returns them newest-first; apply `supabase/migrations/004_latest_updates.sql`
+when using Supabase. `/api/config` returns `pickupMapUrl` for the store address; set
+`PICKUP_MAP_URL` to the exact Google Maps place URL to replace the default Kurudu search link.
+The storefront should render the updates returned by `/api/updates` and link its address to
+`pickupMapUrl`.
 
 Admin product creation and updates accept `name`, `category`, `price`, optional `compareAt`, `stock`
 (`in`, `low`, `out`), `kicker`, `spec`, `blurb`, `colors`, `sizeType`, shoe-size range, and
 `image_url`. Deletion archives a product, preserving order history while removing it from the store.
+To upload a local image, POST the image file to `/api/admin/uploads` as multipart form data
+(or send its raw binary contents with `Content-Type: image/jpeg`, `image/png`, or
+`image/webp`) and admin authentication; uploads are limited to 5 MB. Use the returned `image_url` when creating or updating a
+product. Set `API_PUBLIC_URL` to the public backend origin if the request host is not the
+desired image URL origin. Uploaded images are stored under `data/uploads` and served at
+`/uploads`; configure persistent storage for that directory when deploying.
 Admin status updates accept `status`, and optionally `location: { label }`, `eta` (ISO date), and `note`.
 Use Paystack verification to confirm online payments; `/api/admin/orders/:orderNo/confirm` is only
 for in-store payments awaiting confirmation. Fulfillment status changes are rejected until payment
@@ -61,6 +75,9 @@ must have `role: "admin"` in its Supabase user metadata (the email is also accep
 as the admin fallback). Staff accounts are created from the dashboard and receive
 `role: "staff"` automatically. Set the Vercel frontend variable `VITE_API_URL`
 to the deployed Render API origin, without a trailing slash.
+Set the backend's `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`
+to the matching values from the same Supabase project. Password sign-in uses an isolated
+auth client; admin and database operations continue to use the service-role client.
 
 Admin and staff use `/api/products` for shared inventory. Products created by an
 admin are stored in Supabase and are added to the customer storefront catalogue.
