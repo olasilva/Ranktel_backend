@@ -81,10 +81,18 @@ r.get('/home', wrap(async (_req, res) => {
 const authUnavailable = (res) => res.status(503).json({ error: 'Accounts are not available right now. Please try again later.' });
 class AuthServiceError extends Error {
   constructor(cause) {
-    super('Could not verify the account session.', { cause });
+    super('Authentication service request failed.', { cause });
     this.statusCode = 503;
   }
 }
+const authCall = async (operation, request) => {
+  try {
+    return await request();
+  } catch (error) {
+    console.error(`Supabase ${operation} request failed:`, error);
+    throw new AuthServiceError(error);
+  }
+};
 const userRole = (user) => user.user_metadata?.role || (process.env.ADMIN_EMAIL && user.email?.toLowerCase() === process.env.ADMIN_EMAIL.toLowerCase() ? 'admin' : 'customer');
 const authResult = (session, user) => ({ token: session.access_token, user: { id: user.id, email: user.email, name: user.user_metadata?.name || user.user_metadata?.full_name || '', full_name: user.user_metadata?.full_name || user.user_metadata?.name || '', phone: user.user_metadata?.phone || '', role: userRole(user), branch_id: user.user_metadata?.branch_id || null, branch_name: user.user_metadata?.branch_name || null } });
 const getUser = async (req) => {
@@ -154,15 +162,34 @@ r.post('/auth/register', wrap(async (req, res) => {
   if (!supabase || !supabaseAuth) return authUnavailable(res);
   const { data, error } = v.authCredentials(req.body);
   if (error) return res.status(400).json({ error });
-  const created = await supabase.auth.admin.createUser({ email: data.email, password: data.password, email_confirm: true, user_metadata: { name: data.name, phone: data.phone || null } });
+  const created = await authCall('account creation', () => supabase.auth.admin.createUser({
+    email: data.email,
+    password: data.password,
+    email_confirm: true,
+    user_metadata: { name: data.name, phone: data.phone || null }
+  }));
   if (created.error) {
-    if (created.error.code === 'email_exists') return res.status(409).json({ error: 'An account with this email already exists. Please sign in instead.' });
+    if (['email_exists', 'user_already_exists'].includes(created.error.code)) return res.status(409).json({ error: 'An account with this email already exists. Please sign in instead.' });
     if (created.error.code === 'weak_password' || created.error.status === 400) return res.status(400).json({ error: created.error.message });
+    if (created.error.status === 429) return res.status(429).json({ error: 'Too many account requests. Please wait and try again.' });
     console.error('Supabase account creation failed:', created.error.message);
     return res.status(502).json({ error: 'Could not create your account right now. Please try again.' });
   }
-  const signedIn = await supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password });
-  if (signedIn.error) return res.status(502).json({ error: 'Account created, but sign-in failed. Please sign in again.' });
+  const signedIn = await authCall('sign-in after account creation', () => supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password }));
+  if (signedIn.error) {
+    console.error('Supabase sign-in after account creation failed:', {
+      code: signedIn.error.code,
+      status: signedIn.error.status,
+      message: signedIn.error.message
+    });
+    const configHint = signedIn.error.code === 'invalid_credentials'
+      ? ' Check that SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY are from the same project.'
+      : '';
+    return res.status(502).json({
+      error: `Your account was created, but automatic sign-in failed. Please sign in with your new account.${configHint}`,
+      accountCreated: true
+    });
+  }
   if (!signedIn.data.session) return res.status(502).json({ error: 'Account created, but sign-in did not return a session. Please sign in again.' });
   res.status(201).json(authResult(signedIn.data.session, signedIn.data.user));
 }));
@@ -171,7 +198,7 @@ r.post('/auth/login', wrap(async (req, res) => {
   if (!supabaseAuth) return authUnavailable(res);
   const { data, error } = v.authCredentials({ ...req.body, name: 'Account' });
   if (error) return res.status(400).json({ error });
-  const signedIn = await supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password });
+  const signedIn = await authCall('sign-in', () => supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password }));
   if (signedIn.error) {
     if (signedIn.error.code === 'invalid_credentials' || /invalid login credentials/i.test(signedIn.error.message)) {
       return res.status(401).json({ error: 'Email or password is incorrect.' });
@@ -189,7 +216,7 @@ r.get('/auth/me', wrap(async (req, res) => {
   if (!supabase) return authUnavailable(res);
   const token = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ error: 'Sign in required.' });
-  const result = await supabase.auth.getUser(token);
+  const result = await authCall('session verification', () => supabase.auth.getUser(token));
   if (result.error) return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
   res.json({ user: authResult({ access_token: '' }, result.data.user).user });
 }));

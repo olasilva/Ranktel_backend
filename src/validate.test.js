@@ -40,6 +40,7 @@ test('shipping is free at and above the configured threshold', () => {
 test('registration credentials preserve a valid phone and reject malformed input', () => {
   const valid = authCredentials({ ...customer, password: 'secure-password' });
   assert.equal(valid.data.phone, customer.phone);
+  assert.equal(authCredentials({ full_name: 'Ranktel Buyer', email: customer.email, password: 'secure-password' }).data.name, 'Ranktel Buyer');
 
   const invalid = authCredentials({ ...customer, phone: 'call me', password: 'secure-password' });
   assert.match(invalid.error, /valid phone number/i);

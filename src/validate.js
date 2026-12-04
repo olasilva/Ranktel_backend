@@ -157,10 +157,11 @@ export const orderPaymentStatusError = (order, status) => {
 export const email = (e) => { const x = s(e, 150).toLowerCase(); return emailOk(x) ? { data: x } : { error: 'Please enter a valid email address.' }; };
 
 export function authCredentials(b = {}) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'Account details are required.' };
   const emailResult = email(b.email);
   const password = String(b.password || '');
-  const name = s(b.name, 100);
-  const phone = s(b.phone, 30);
+  const name = s(b.name ?? b.full_name ?? b.fullName, 100);
+  const phone = s(b.phone ?? b.phone_number, 30);
   if (emailResult.error) return { error: emailResult.error };
   if (password.length < 8) return { error: 'Password must be at least 8 characters.' };
   if (name.length < 2) return { error: 'Please enter your name.' };
