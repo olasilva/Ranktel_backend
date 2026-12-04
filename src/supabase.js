@@ -16,3 +16,7 @@ export const supabase = url && serviceRoleKey
 export const supabaseAuth = url && (anonKey || serviceRoleKey)
   ? createClient(url, anonKey || serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } })
   : null;
+
+export const supabaseAuthFallback = url && anonKey && serviceRoleKey
+  ? createClient(url, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } })
+  : null;

@@ -7,7 +7,7 @@ import { MAIN, LOOK, ALIKE, ARRIVALS, CATALOG, SUBS, SEED_REVIEWS, getProduct, p
 import { add, update, remove, list, find } from './store.js';
 import * as v from './validate.js';
 import * as paystack from './paystack.js';
-import { supabase, supabaseAuth } from './supabase.js';
+import { supabase, supabaseAuth, supabaseAuthFallback } from './supabase.js';
 import { TRACKING_STATUSES, initialTracking, updateTracking, subscribe, publish } from './tracking.js';
 
 const r = Router();
@@ -93,6 +93,25 @@ const authCall = async (operation, request) => {
     throw new AuthServiceError(error);
   }
 };
+const signInWithPassword = async (credentials) => {
+  let result;
+  try {
+    result = await supabaseAuth.auth.signInWithPassword(credentials);
+  } catch (error) {
+    if (!supabaseAuthFallback) throw new AuthServiceError(error);
+    console.error('Supabase public-key sign-in request failed; retrying with the isolated server auth client:', error);
+    return authCall('fallback sign-in', () => supabaseAuthFallback.auth.signInWithPassword(credentials));
+  }
+  if (result.error && supabaseAuthFallback) {
+    console.error('Supabase public-key sign-in rejected; retrying with the isolated server auth client:', {
+      code: result.error.code,
+      status: result.error.status,
+      message: result.error.message
+    });
+    return authCall('fallback sign-in', () => supabaseAuthFallback.auth.signInWithPassword(credentials));
+  }
+  return result;
+};
 const userRole = (user) => user.user_metadata?.role || (process.env.ADMIN_EMAIL && user.email?.toLowerCase() === process.env.ADMIN_EMAIL.toLowerCase() ? 'admin' : 'customer');
 const authResult = (session, user) => ({ token: session.access_token, user: { id: user.id, email: user.email, name: user.user_metadata?.name || user.user_metadata?.full_name || '', full_name: user.user_metadata?.full_name || user.user_metadata?.name || '', phone: user.user_metadata?.phone || '', role: userRole(user), branch_id: user.user_metadata?.branch_id || null, branch_name: user.user_metadata?.branch_name || null } });
 const getUser = async (req) => {
@@ -175,7 +194,7 @@ r.post('/auth/register', wrap(async (req, res) => {
     console.error('Supabase account creation failed:', created.error.message);
     return res.status(502).json({ error: 'Could not create your account right now. Please try again.' });
   }
-  const signedIn = await authCall('sign-in after account creation', () => supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password }));
+  const signedIn = await signInWithPassword({ email: data.email, password: data.password });
   if (signedIn.error) {
     console.error('Supabase sign-in after account creation failed:', {
       code: signedIn.error.code,
@@ -198,7 +217,7 @@ r.post('/auth/login', wrap(async (req, res) => {
   if (!supabaseAuth) return authUnavailable(res);
   const { data, error } = v.authCredentials({ ...req.body, name: 'Account' });
   if (error) return res.status(400).json({ error });
-  const signedIn = await authCall('sign-in', () => supabaseAuth.auth.signInWithPassword({ email: data.email, password: data.password }));
+  const signedIn = await signInWithPassword({ email: data.email, password: data.password });
   if (signedIn.error) {
     if (signedIn.error.code === 'invalid_credentials' || /invalid login credentials/i.test(signedIn.error.message)) {
       return res.status(401).json({ error: 'Email or password is incorrect.' });
