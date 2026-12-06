@@ -14,11 +14,11 @@ export const MAIN = {
   ],
   sizes, sizeLabel: 'Waist size (inches)', sizeShort: 'Waist', defaultSize: 32,
   fitNote: 'Fits true to size. Relaxed unisex straight-leg profile.',
-  stockNote: 'In Stock — Ships within 24 hours from Lagos Hub.',
+  stockNote: 'Products are sourced from multiple markets, including China. Confirm destination shipping details before placing an international order.',
   story: {
-    eyebrow: 'Architectural silhouette',
-    title: ['Born in', 'Lagos.', 'Refined in', 'Abuja.'],
-    body: 'The Baggi is engineered to counteract throwaway fashion. Cut from 14.5oz ring-spun denim, it maintains structural rigidity along the outseam while preserving uninhibited thigh mobility. Tailored for humid nocturnal Lagos heat and sharp Abuja minimalist aesthetics.',
+    eyebrow: 'Curated silhouette',
+    title: ['Sourced from', 'global markets.', 'Curated for', 'everyday wear.'],
+    body: 'Ranktel brings together products sourced from multiple markets, including China. The Baggi has a relaxed straight-leg profile designed for versatile everyday wear.',
     stats: [{ value: '14.5', unit: 'OZ', label: 'Heavy twill denim' }, { value: '10.0', unit: 'IN', label: 'Ankle hem stance' }],
     images: [{ file: 'story-1.jpg', caption: 'Night movement // 01' }, { file: 'story-2.jpg', caption: 'Reinforced tension // 02' }],
   },
@@ -26,7 +26,7 @@ export const MAIN = {
   accordions: [
     { title: 'Details & engineering', body: '14.5oz ring-spun heavy twill denim. Relaxed straight leg with a 10.0in ankle hem. Heavy brass rivets and reinforced stress points. Unisex cut.' },
     { title: 'Materials & garment care', body: '100% cotton denim. Wash cold, inside out, with similar colours. Hang dry. Expect gentle fading and character over time.' },
-    { title: 'Shipping, delivery & returns', body: 'Ships within 24 hours from our Lagos Hub. Pick up free at our Kurudu, Abuja flagship within 2 hours. Contact us for returns and exchanges.' },
+    { title: 'Shipping, delivery & returns', body: 'Products are sourced from multiple markets, including China. International shipping charges, delivery estimates, customs terms, and return rules are being confirmed. Contact Ranktel before placing an international order. Free pickup is available at our Kurudu, Abuja store.' },
   ],
   sizeChart: { unit: 'inches', columns: ['Waist size', 'Waist', 'Hip', 'Inseam'], rows: [[28, 28, 40, 31], [30, 30, 42, 31], [32, 32, 44, 32], [34, 34, 46, 32], [36, 36, 48, 32], [38, 38, 50, 33], [40, 40, 52, 33]] },
   stats: [{ label: 'Fit accuracy', text: 'True to Size', pct: 96, tone: 'orange' }, { label: 'Weight & rigidity', text: 'Substantial Heavyweight (14.5oz)', pct: 98, tone: 'orange' }, { label: 'Would recommend', text: 'Verified Recommendation', pct: 99, tone: 'lav' }],
@@ -97,7 +97,7 @@ export const applyProductOverride = (override = {}) => {
         ? 'Currently out of stock.'
         : override.stock === 'low'
           ? 'Low stock — order soon.'
-          : 'In Stock — Ships within 24 hours from Lagos Hub.';
+          : 'In Stock — Contact us to confirm international shipping details.';
       if (override.spec !== undefined || override.blurb !== undefined) {
         const details = [MAIN.spec, MAIN.blurb].filter(Boolean).join('. ');
         if (details) MAIN.accordions[0].body = `${details}.`;
@@ -170,7 +170,7 @@ function build(i) {
     slug: i.slug, eyebrow: i.kicker, name: i.name, price: i.price, compareAt: i.compareAt, images: [i.img],
     colors: i.colors.map((n) => ({ name: n, ...COLORS[n] })), sizes, sizeLabel: LABELS[i.sizeType][0], sizeShort: LABELS[i.sizeType][1],
     fitNote: 'Unisex proportions, cut to drape on all forms.',
-    stockNote: st === 'low' ? 'Low stock — order soon.' : st === 'out' ? 'Currently out of stock.' : 'In Stock — ready at Kurudu, Abuja or shipped within 24 hours.',
+    stockNote: st === 'low' ? 'Low stock — order soon.' : st === 'out' ? 'Currently out of stock.' : 'In stock. Pickup is available in Kurudu, Abuja; international delivery details are being finalized.',
     accordions: [
       { title: 'Details & engineering', body: [i.kicker, i.spec, i.blurb].filter(Boolean).join('. ') + '.' },
       { title: 'Materials & garment care', body: 'Follow the care label. Wash cold and hang dry to keep shape and colour.' },

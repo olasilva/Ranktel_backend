@@ -9,7 +9,7 @@ If the project already had a `products` table, apply `003_products_data_compatib
 as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 
 ## API
-- GET  /api/config                      shipping fee, free-delivery threshold, Paystack on/off, pickup location
+- GET  /api/config                      shipping fee, free-delivery threshold, Paystack on/off, pickup location, international shipping availability
 - GET  /api/home                        new arrivals for the home page
 - GET  /api/updates                     latest customer-facing updates
 - GET  /api/catalog?category=clothing|shoes|bags|accessories|sale&sub=&inStock=1&sort=newest|price-asc|price-desc&page=1&limit=8
@@ -39,10 +39,15 @@ Admin product creation and updates accept `name`, `category`, `price`, optional 
 `image_url`. Deletion archives a product, preserving order history while removing it from the store.
 To upload a local image, POST the image file to `/api/admin/uploads` as multipart form data
 (or send its raw binary contents with `Content-Type: image/jpeg`, `image/png`, or
-`image/webp`) and admin authentication; uploads are limited to 5 MB. Use the returned `image_url` when creating or updating a
-product. Set `API_PUBLIC_URL` to the public backend origin if the request host is not the
-desired image URL origin. Uploaded images are stored under `data/uploads` and served at
-`/uploads`; configure persistent storage for that directory when deploying.
+`image/webp`) and admin authentication; uploads are limited to 5 MB. Use the returned
+`image_url` when creating or updating a product. New uploads are stored in the public
+Supabase Storage bucket `ranktel-images` (override with `SUPABASE_STORAGE_BUCKET`).
+Create that bucket in the Supabase dashboard before uploading, or apply
+`supabase/migrations/005_ranktel_image_bucket.sql`. The bucket allows JPEG, PNG, and WebP
+up to 5 MB. The backend service-role key performs uploads; storefronts read the returned
+public URLs.
+Existing images stored under `data/uploads` remain available from `/uploads` while that
+directory exists; migrate them to the bucket before removing any existing persistent disk.
 Admin status updates accept `status`, and optionally `location: { label }`, `eta` (ISO date), and `note`.
 Use Paystack verification to confirm online payments; `/api/admin/orders/:orderNo/confirm` is only
 for in-store payments awaiting confirmation. Fulfillment status changes are rejected until payment
@@ -54,6 +59,7 @@ through the snapshot endpoint and immediately receive changes over Server-Sent E
 
 Shipping charges are calculated by the API. Shipping is free at or above the configured
 `freeDeliveryThreshold` returned by `/api/config`; the checkout UI uses that same value.
+International checkout remains disabled until destination rates, delivery estimates, and customs terms are configured.
 
 ## Paystack setup
 

@@ -1,8 +1,5 @@
 import express, { Router } from 'express';
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { MAIN, LOOK, ALIKE, ARRIVALS, CATALOG, SUBS, SEED_REVIEWS, getProduct, pub, stateOf, applyProductOverride, registerProduct } from './products.js';
 import { add, update, remove, list, find } from './store.js';
 import * as v from './validate.js';
@@ -14,10 +11,10 @@ const r = Router();
 const shippingFee = () => Number(process.env.SHIPPING_FEE || 0);
 const referralReward = () => Number(process.env.REFERRAL_REWARD || 1000);
 const origin = () => (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',')[0];
+const imageBucket = () => process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'ranktel-images';
 const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 const archivedProductSlugs = new Set();
 const activeCatalog = () => CATALOG.filter((product) => !archivedProductSlugs.has(product.slug));
-const uploadsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'uploads');
 const imageTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 function multipartImage(body, contentType) {
@@ -60,6 +57,7 @@ const cfg = () => ({
   shippingFee: shippingFee(),
   freeDeliveryThreshold: v.FREE_DELIVERY_THRESHOLD,
   paystack: paystack.paystackEnabled(),
+  internationalShippingEnabled: false,
   pickup,
   pickupMapUrl: process.env.PICKUP_MAP_URL || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(pickup)}`
 });
@@ -420,6 +418,9 @@ r.post('/reviews', wrap(async (req, res) => {
 }));
 
 r.post('/orders', wrap(async (req, res) => {
+  if (req.body?.delivery === 'ship') {
+    return res.status(503).json({ error: 'International checkout is temporarily unavailable while destination shipping rates, delivery times, and customs terms are confirmed.' });
+  }
   await productOverridesReady;
   const user = await getUser(req);
   if (!user) return res.status(401).json({ error: 'Sign in required before checkout.' });
@@ -584,10 +585,15 @@ r.post('/admin/uploads', adminOnly, (req, res, next) => {
   if (!validImage(image, contentType)) return res.status(415).json({ error: 'Image content does not match JPEG, PNG, or WebP format.' });
   const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[contentType];
   const filename = `${crypto.randomUUID()}.${extension}`;
-  await fs.mkdir(uploadsDir, { recursive: true });
-  await fs.writeFile(path.join(uploadsDir, filename), image, { flag: 'wx' });
-  const apiOrigin = process.env.API_PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-  res.status(201).json({ image_url: `${apiOrigin.replace(/\/$/, '')}/uploads/${filename}` });
+  if (!supabase) return res.status(503).json({ error: 'Image storage is not configured. Configure Supabase Storage on the backend and try again.' });
+  const bucket = supabase.storage.from(imageBucket());
+  const { error } = await bucket.upload(filename, image, { contentType, cacheControl: '86400', upsert: false });
+  if (error) {
+    console.error('Supabase image upload failed:', error.message);
+    return res.status(502).json({ error: 'Could not save the image to Supabase Storage. Check the configured public bucket and try again.' });
+  }
+  const { data } = bucket.getPublicUrl(filename);
+  res.status(201).json({ image_url: data.publicUrl });
 }));
 r.get('/admin/products', adminOnly, wrap(async (_req, res) => {
   await productOverridesReady;
