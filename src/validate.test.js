@@ -10,6 +10,7 @@ import {
   latestUpdatePatch,
   order,
   orderPaymentStatusError,
+  promoDiscount,
   trackingChanges
 } from './validate.js';
 import { initialTracking, updateTracking } from './tracking.js';
@@ -95,6 +96,25 @@ test('ETA changes are recorded in order tracking history', () => {
   assert.equal(tracking.eta, eta);
   assert.equal(tracking.history.length, 2);
   assert.equal(tracking.history.at(-1).eta, eta);
+});
+
+test('promo code RANKTEL10 applies 10% off the server product price', () => {
+  const withPromo = order({ items: [{ ...item, price: 1, discount: 99999 }], customer, delivery: 'pickup', payment: 'store', promoCode: ' ranktel10 ' }, 5000);
+  const expectedDiscount = Math.round(MAIN.price * 0.1);
+  assert.equal(withPromo.data.promoCode, 'RANKTEL10');
+  assert.equal(withPromo.data.subtotal, MAIN.price);
+  assert.equal(withPromo.data.discount, expectedDiscount);
+  assert.equal(withPromo.data.total, MAIN.price - expectedDiscount);
+
+  const withoutPromo = order({ items: [item], customer, delivery: 'pickup', payment: 'store' }, 5000);
+  assert.equal(withoutPromo.data.discount, 0);
+  assert.equal(withoutPromo.data.total, MAIN.price);
+
+  const invalidPromo = order({ items: [item], customer, delivery: 'pickup', payment: 'store', promoCode: 'FAKE50' }, 5000);
+  assert.match(invalidPromo.error, /invalid promo code/i);
+
+  assert.equal(promoDiscount('', 50000).data, null);
+  assert.equal(promoDiscount('RANKTEL10', 65000).data.discount, 6500);
 });
 
 test('Paystack is enabled only with a test or live secret key', () => {

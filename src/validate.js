@@ -3,6 +3,18 @@ const s = (v, max) => String(v ?? '').trim().slice(0, max);
 const phoneOk = (p) => /^[+\d][\d\s()-]{6,}$/.test(p);
 const emailOk = (e) => /^\S+@\S+\.\S+$/.test(e);
 export const FREE_DELIVERY_THRESHOLD = 160000;
+const PROMO_CODES = {
+  RANKTEL10: { percent: 10, label: '10% off' }
+};
+
+export function promoDiscount(code, subtotal) {
+  const normalized = s(code, 40).toUpperCase();
+  if (!normalized) return { data: null };
+  const promo = Object.hasOwn(PROMO_CODES, normalized) ? PROMO_CODES[normalized] : null;
+  if (!promo) return { error: 'Invalid promo code.' };
+  const discount = Math.round(subtotal * (promo.percent / 100));
+  return { data: { code: normalized, percent: promo.percent, label: promo.label, discount } };
+}
 
 export function review(b = {}) {
   const d = { name: s(b.name, 60), location: s(b.location, 60), size: Number(b.size) || null, rating: Math.round(Number(b.rating)), title: s(b.title, 80), body: s(b.body, 800) };
@@ -38,8 +50,24 @@ export function order(b = {}, shippingFee, freeDeliveryThreshold = FREE_DELIVERY
     items.push({ slug: p.slug, name: p.name, color: color.label, size: size.size, qty, unitPrice: p.price });
   }
   const subtotal = items.reduce((n, i) => n + i.unitPrice * i.qty, 0);
+  const promoResult = promoDiscount(b.promoCode, subtotal);
+  if (promoResult.error) return { error: promoResult.error };
+  const promo = promoResult.data;
+  const discount = promo?.discount || 0;
   const shipping = delivery === 'ship' && subtotal < freeDeliveryThreshold ? shippingFee : 0;
-  return { data: { customer, delivery, payment, items, subtotal, shipping, total: subtotal + shipping } };
+  return {
+    data: {
+      customer,
+      delivery,
+      payment,
+      items,
+      subtotal,
+      discount,
+      ...(promo ? { promoCode: promo.code } : {}),
+      shipping,
+      total: Math.max(subtotal - discount, 0) + shipping
+    }
+  };
 }
 
 const PRODUCT_CATEGORIES = ['clothing', 'shoes', 'bags', 'accessories'];

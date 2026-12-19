@@ -417,6 +417,32 @@ r.post('/reviews', wrap(async (req, res) => {
   res.status(201).json({ ok: true, message: 'Thank you. Your appraisal will appear once approved.' });
 }));
 
+r.post('/promo/validate', wrap(async (req, res) => {
+  await productOverridesReady;
+  const code = String(req.body?.code || '').trim();
+  if (!code) return res.status(400).json({ error: 'Enter a promo code.' });
+  const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (!rawItems.length || rawItems.length > 20) return res.status(400).json({ error: 'Your bag is empty.' });
+  let subtotal = 0;
+  for (const item of rawItems) {
+    if (archivedProductSlugs.has(item?.slug)) return res.status(400).json({ error: 'An item in your bag is no longer available.' });
+    const product = getProduct(item?.slug);
+    if (!product) return res.status(400).json({ error: 'An item in your bag is no longer available.' });
+    const qty = Math.min(Math.max(parseInt(item?.qty, 10) || 1, 1), 5);
+    subtotal += (Number(product.price) || 0) * qty;
+  }
+  const result = v.promoDiscount(code, subtotal);
+  if (result.error) return res.status(400).json({ error: result.error });
+  res.json({
+    code: result.data.code,
+    percent: result.data.percent,
+    label: result.data.label,
+    subtotal,
+    discount: result.data.discount,
+    total: Math.max(subtotal - result.data.discount, 0)
+  });
+}));
+
 r.post('/orders', wrap(async (req, res) => {
   if (req.body?.delivery === 'ship') {
     return res.status(503).json({ error: 'International checkout is temporarily unavailable while destination shipping rates, delivery times, and customs terms are confirmed.' });
@@ -433,10 +459,10 @@ r.post('/orders', wrap(async (req, res) => {
   const referralCode = String(req.body.referralCode || '').trim().toUpperCase();
   const status = data.payment === 'store' ? 'awaiting_store_payment' : 'pending_payment';
   const row = await add('orders', { userId: user.id, orderNo, trackingId, ...data, ...(referralCode.match(/^RK-[A-Z0-9]{8}$/) ? { referralCode } : {}), status, tracking: initialTracking(status), ...(data.payment === 'store' ? { holdUntil: new Date(Date.now() + 48 * 36e5).toISOString() } : {}) });
-  if (data.payment === 'store') return res.status(201).json({ orderNo, trackingId, total: data.total, pickup: true, holdUntil: row.holdUntil });
+  if (data.payment === 'store') return res.status(201).json({ orderNo, trackingId, subtotal: data.subtotal, discount: data.discount, ...(data.promoCode ? { promoCode: data.promoCode } : {}), total: data.total, pickup: true, holdUntil: row.holdUntil });
   try {
     const t = await paystack.initialize({ email: data.customer.email, amountNaira: data.total, reference: orderNo, callbackUrl: `${origin()}/`, metadata: { orderId: row.id } });
-    res.status(201).json({ orderNo, trackingId, total: data.total, authorizationUrl: t.authorization_url });
+    res.status(201).json({ orderNo, trackingId, subtotal: data.subtotal, discount: data.discount, ...(data.promoCode ? { promoCode: data.promoCode } : {}), total: data.total, authorizationUrl: t.authorization_url });
   } catch (e) {
     console.error(e);
     res.status(502).json({ error: 'Could not start payment. Please try again.' });
