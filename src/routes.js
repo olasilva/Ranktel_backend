@@ -120,7 +120,20 @@ const signInWithPassword = async (credentials) => {
   return result;
 };
 const userRole = (user) => user.user_metadata?.role || (process.env.ADMIN_EMAIL && user.email?.toLowerCase() === process.env.ADMIN_EMAIL.toLowerCase() ? 'admin' : 'customer');
-const authResult = (session, user) => ({ token: session.access_token, user: { id: user.id, email: user.email, name: user.user_metadata?.name || user.user_metadata?.full_name || '', full_name: user.user_metadata?.full_name || user.user_metadata?.name || '', phone: user.user_metadata?.phone || '', role: userRole(user), branch_id: user.user_metadata?.branch_id || null, branch_name: user.user_metadata?.branch_name || null } });
+const authResult = (session, user) => ({
+  token: session.access_token,
+  ...(session.refresh_token ? { refreshToken: session.refresh_token } : {}),
+  user: {
+    id: user.id,
+    email: user.email,
+    name: user.user_metadata?.name || user.user_metadata?.full_name || '',
+    full_name: user.user_metadata?.full_name || user.user_metadata?.name || '',
+    phone: user.user_metadata?.phone || '',
+    role: userRole(user),
+    branch_id: user.user_metadata?.branch_id || null,
+    branch_name: user.user_metadata?.branch_name || null
+  }
+});
 const getUser = async (req) => {
   if (!supabase) return null;
   const token = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -317,6 +330,18 @@ r.post('/auth/reset-password', passwordResetLimiter, wrap(async (req, res) => {
   }
 
   res.json({ message: 'Your password has been updated. You can now sign in with your new password.' });
+}));
+
+r.post('/auth/refresh', wrap(async (req, res) => {
+  if (!supabaseAuth) return authUnavailable(res);
+  const refreshToken = String(req.body?.refreshToken || req.body?.refresh_token || '').trim();
+  if (!refreshToken) return res.status(401).json({ error: 'Refresh token is required.' });
+  const client = createIsolatedAuthClient() || supabaseAuth;
+  const refreshed = await authCall('session refresh', () => client.auth.refreshSession({ refresh_token: refreshToken }));
+  if (refreshed.error || !refreshed.data?.session || !refreshed.data?.user) {
+    return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+  }
+  res.json(authResult(refreshed.data.session, refreshed.data.user));
 }));
 
 r.get('/auth/me', wrap(async (req, res) => {
