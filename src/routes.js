@@ -1,16 +1,25 @@
 import express, { Router } from 'express';
 import crypto from 'node:crypto';
+import rateLimit from 'express-rate-limit';
 import { MAIN, LOOK, ALIKE, ARRIVALS, CATALOG, SUBS, SEED_REVIEWS, getProduct, pub, stateOf, applyProductOverride, registerProduct } from './products.js';
 import { add, update, remove, list, find } from './store.js';
 import * as v from './validate.js';
 import * as paystack from './paystack.js';
-import { supabase, supabaseAuth, supabaseAuthFallback } from './supabase.js';
+import { supabase, supabaseAuth, supabaseAuthFallback, createIsolatedAuthClient } from './supabase.js';
 import { TRACKING_STATUSES, initialTracking, updateTracking, subscribe, publish } from './tracking.js';
 
 const r = Router();
 const shippingFee = () => Number(process.env.SHIPPING_FEE || 0);
 const referralReward = () => Number(process.env.REFERRAL_REWARD || 1000);
-const origin = () => (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',')[0];
+const origin = () => (process.env.CLIENT_ORIGIN || 'http://localhost:5173').split(',')[0].trim().replace(/\/+$/, '');
+const passwordResetRedirectUrl = () => process.env.PASSWORD_RESET_REDIRECT_URL?.trim() || `${origin()}/account/reset-password`;
+const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many password reset attempts. Please wait a few minutes and try again.' }
+});
 const imageBucket = () => process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'ranktel-images';
 const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 const archivedProductSlugs = new Set();
@@ -227,6 +236,87 @@ r.post('/auth/login', wrap(async (req, res) => {
   }
   if (!signedIn.data.session) return res.status(502).json({ error: 'Sign-in did not return a session. Please try again.' });
   res.json(authResult(signedIn.data.session, signedIn.data.user));
+}));
+
+r.post('/auth/forgot-password', passwordResetLimiter, wrap(async (req, res) => {
+  if (!supabaseAuth) return authUnavailable(res);
+  const { data: email, error } = v.forgotPassword(req.body);
+  if (error) return res.status(400).json({ error });
+  const genericMessage = 'If an account exists for that email, a password reset link has been sent.';
+  const client = createIsolatedAuthClient() || supabaseAuth;
+  const result = await authCall('password reset request', () => client.auth.resetPasswordForEmail(email, {
+    redirectTo: passwordResetRedirectUrl()
+  }));
+  if (result.error) {
+    if (result.error.code === 'user_not_found' || /user not found/i.test(result.error.message)) {
+      return res.json({ message: genericMessage });
+    }
+    if (result.error.status === 429 || result.error.code === 'over_email_send_rate_limit' || /rate limit/i.test(result.error.message)) {
+      return res.status(429).json({ error: 'Too many password reset requests. Please wait a few minutes and try again.' });
+    }
+    console.error('Supabase password reset email failed:', {
+      code: result.error.code,
+      status: result.error.status,
+      message: result.error.message
+    });
+    return res.status(502).json({ error: 'Could not send the password reset email right now. Please try again later.' });
+  }
+  res.json({ message: genericMessage });
+}));
+
+r.post('/auth/reset-password', passwordResetLimiter, wrap(async (req, res) => {
+  if (!supabase || !supabaseAuth) return authUnavailable(res);
+  const { data, error } = v.resetPassword(req.body);
+  if (error) return res.status(400).json({ error });
+  const invalidTokenError = 'This password reset link is invalid or has expired. Please request a new one.';
+
+  let userId;
+  let sessionToken = null;
+  if (v.isJwt(data.token)) {
+    const verified = await authCall('recovery session verification', () => supabase.auth.getUser(data.token));
+    if (verified.error || !verified.data?.user || !v.hasRecoveryMethod(data.token)) {
+      return res.status(400).json({ error: invalidTokenError });
+    }
+    userId = verified.data.user.id;
+    sessionToken = data.token;
+  } else {
+    const client = createIsolatedAuthClient() || supabaseAuth;
+    const verified = await authCall('recovery token verification', () => client.auth.verifyOtp({
+      token_hash: data.token,
+      type: 'recovery'
+    }));
+    if (verified.error || !verified.data?.user) {
+      return res.status(400).json({ error: invalidTokenError });
+    }
+    userId = verified.data.user.id;
+    sessionToken = verified.data.session?.access_token || null;
+  }
+
+  const updated = await authCall('password update', () => supabase.auth.admin.updateUserById(userId, {
+    password: data.password
+  }));
+  if (updated.error) {
+    if (updated.error.code === 'weak_password' || updated.error.status === 400) {
+      return res.status(400).json({ error: updated.error.message });
+    }
+    console.error('Supabase password update failed:', {
+      code: updated.error.code,
+      status: updated.error.status,
+      message: updated.error.message
+    });
+    return res.status(502).json({ error: 'Could not update your password right now. Please try again.' });
+  }
+
+  if (sessionToken) {
+    try {
+      const signedOut = await supabase.auth.admin.signOut(sessionToken, 'global');
+      if (signedOut.error) console.error('Supabase recovery session sign-out failed:', signedOut.error.message);
+    } catch (signOutError) {
+      console.error('Supabase recovery session sign-out request failed:', signOutError);
+    }
+  }
+
+  res.json({ message: 'Your password has been updated. You can now sign in with your new password.' });
 }));
 
 r.get('/auth/me', wrap(async (req, res) => {

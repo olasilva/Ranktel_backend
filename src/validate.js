@@ -197,6 +197,36 @@ export function authCredentials(b = {}) {
   return { data: { email: emailResult.data, password, name, phone } };
 }
 
+export function forgotPassword(b = {}) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'Email address is required.' };
+  return email(b.email);
+}
+
+export function resetPassword(b = {}) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'Reset token and new password are required.' };
+  const token = s(b.token ?? b.tokenHash ?? b.token_hash ?? b.accessToken ?? b.access_token, 4096);
+  const password = String(b.password || '');
+  if (!token) return { error: 'Reset token is missing or invalid.' };
+  if (password.length < 8) return { error: 'Password must be at least 8 characters.' };
+  if (password.length > 128) return { error: 'Password must be 128 characters or fewer.' };
+  return { data: { token, password } };
+}
+
+export function isJwt(token) {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(String(token || ''));
+}
+
+export function hasRecoveryMethod(jwt) {
+  if (!isJwt(jwt)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
+    if (!Array.isArray(payload.amr) || !payload.amr.length) return false;
+    return payload.amr.some((entry) => ['recovery', 'otp'].includes(entry?.method));
+  } catch {
+    return false;
+  }
+}
+
 export function trackingChanges(body = {}) {
   const { location, eta, note } = body;
   if (location !== undefined && location !== null && (

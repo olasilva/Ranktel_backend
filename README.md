@@ -19,6 +19,8 @@ as well; `CREATE TABLE IF NOT EXISTS` does not add columns to an existing table.
 - POST /api/orders                      { items:[{slug,color,size,qty}], customer:{name,phone,email,address?,city?}, delivery:"pickup"|"ship", payment:"paystack"|"store" }
 - POST /api/auth/register                { name, email, phone?, password }
 - POST /api/auth/login                   { email, password }
+- POST /api/auth/forgot-password         { email } (sends a Supabase recovery email linking to `/account/reset-password`)
+- POST /api/auth/reset-password          { token, password } (verifies recovery `token_hash` or recovery `access_token` JWT, updates password, revokes sessions)
 - GET  /api/auth/me                      current signed-in customer
 - GET  /api/orders/mine                  signed-in customer's orders and tracking details
 - GET  /api/orders/verify/:reference    confirms a Paystack payment and marks the order paid

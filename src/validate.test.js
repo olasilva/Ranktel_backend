@@ -5,12 +5,16 @@ import {
   adminProduct,
   adminProductPatch,
   authCredentials,
+  forgotPassword,
   FREE_DELIVERY_THRESHOLD,
+  hasRecoveryMethod,
+  isJwt,
   latestUpdate,
   latestUpdatePatch,
   order,
   orderPaymentStatusError,
   promoDiscount,
+  resetPassword,
   trackingChanges
 } from './validate.js';
 import { initialTracking, updateTracking } from './tracking.js';
@@ -115,6 +119,37 @@ test('promo code RANKTEL10 applies 10% off the server product price', () => {
 
   assert.equal(promoDiscount('', 50000).data, null);
   assert.equal(promoDiscount('RANKTEL10', 65000).data.discount, 6500);
+});
+
+test('password reset validation checks email, token, password, and recovery JWT claims', () => {
+  assert.equal(forgotPassword({ email: ' Buyer@Example.com ' }).data, 'buyer@example.com');
+  assert.match(forgotPassword({ email: 'not-an-email' }).error, /valid email/i);
+  assert.match(forgotPassword(null).error, /email address is required/i);
+
+  assert.deepEqual(resetPassword({ token: ' token-hash-123 ', password: 'new-password' }).data, {
+    token: 'token-hash-123',
+    password: 'new-password'
+  });
+  assert.deepEqual(resetPassword({ token_hash: 'hash-456', password: 'new-password' }).data, {
+    token: 'hash-456',
+    password: 'new-password'
+  });
+  assert.match(resetPassword({ token: '', password: 'new-password' }).error, /token/i);
+  assert.match(resetPassword({ token: 'hash-123', password: 'short' }).error, /at least 8/i);
+
+  const makeJwt = (payload) => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`;
+  const recoveryJwt = makeJwt({ sub: 'u1', amr: [{ method: 'recovery', timestamp: 1700000000 }] });
+  const otpJwt = makeJwt({ sub: 'u1', amr: [{ method: 'otp', timestamp: 1700000000 }] });
+  const passwordJwt = makeJwt({ sub: 'u1', amr: [{ method: 'password', timestamp: 1700000000 }] });
+  const noAmrJwt = makeJwt({ sub: 'u1' });
+
+  assert.equal(isJwt(recoveryJwt), true);
+  assert.equal(isJwt('token-hash-123'), false);
+  assert.equal(hasRecoveryMethod(recoveryJwt), true);
+  assert.equal(hasRecoveryMethod(otpJwt), true);
+  assert.equal(hasRecoveryMethod(passwordJwt), false);
+  assert.equal(hasRecoveryMethod(noAmrJwt), false);
+  assert.equal(hasRecoveryMethod('token-hash-123'), false);
 });
 
 test('Paystack is enabled only with a test or live secret key', () => {
