@@ -25,28 +25,58 @@ export function review(b = {}) {
   return { data: d };
 }
 
+const DELIVERY_ZONES = [
+  { fee: 1500, keywords: ['kurudu', 'orozo', 'karshi', 'karishi', 'jikwoyi', 'loko', 'nyanya-karshi'] },
+  { fee: 2500, keywords: ['nyanya', 'karu', 'mararaba', 'maraba', 'asokoro', 'guzape', 'aya'] },
+  { fee: 3500, keywords: ['wuse', 'maitama', 'garki', 'central', 'cbd', 'utako', 'jabi', 'mabushi', 'katampe', 'lifecamp', 'life camp', 'gwarinpa', 'jahii', 'jahi'] },
+  { fee: 4500, keywords: ['lugbe', 'kubwa', 'lokogoma', 'apo', 'gudu', 'galadimawa', 'kaura', 'durumi', 'kado', 'bwari', 'gwagwalada', 'kuje', 'airport'] },
+];
+
+export function calculateDeliveryFee(address = '', city = '', fallbackFee = 0) {
+  const combined = `${address} ${city}`.trim().toLowerCase();
+  if (!combined) return Number(fallbackFee) || 0;
+  for (const zone of DELIVERY_ZONES) {
+    if (zone.keywords.some((kw) => combined.includes(kw))) return zone.fee;
+  }
+  if (combined.includes('abuja') || combined.includes('fct')) return 3500;
+  return 6500;
+}
+
 // Prices always come from the server catalogue, never from the browser.
 export function order(b = {}, shippingFee, freeDeliveryThreshold = FREE_DELIVERY_THRESHOLD) {
   const c = b.customer || {};
   const customer = { name: s(c.name, 100), phone: s(c.phone, 30), email: s(c.email, 150), address: s(c.address, 250), city: s(c.city, 80) };
   const delivery = b.delivery === 'ship' ? 'ship' : 'pickup';
+  const pickupStore = delivery === 'pickup' ? (b.pickupStore === 'orozo' ? 'orozo' : 'kurudu') : null;
   const payment = b.payment === 'store' ? 'store' : 'paystack';
   if (customer.name.length < 2) return { error: 'Please enter your name.' };
   if (!phoneOk(customer.phone)) return { error: 'Please enter a valid phone number.' };
   if (!emailOk(customer.email)) return { error: 'Please enter a valid email address.' };
   if (delivery === 'ship' && (customer.address.length < 5 || customer.city.length < 2)) return { error: 'Please enter your delivery address and city.' };
-  if (payment === 'store' && delivery !== 'pickup') return { error: 'Pay at Store is only available for Kurudu pickup.' };
+  if (payment === 'store' && delivery !== 'pickup') return { error: 'Pay at Store is only available for store pickup.' };
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 20) return { error: 'Your bag is empty.' };
   const items = [];
   for (const it of b.items) {
     const p = getProduct(it.slug);
     if (!p) return { error: 'An item in your bag is no longer available.' };
     if (p.stock === 'out') return { error: `${p.name} is currently out of stock.` };
-    const color = p.colors.find((c2) => c2.name === it.color);
-    const size = p.sizes.find((z) => String(z.size) === String(it.size));
+    const color = p.colors.find((c2) => c2.name === String(it.color || '').toLowerCase() || c2.name === it.color || c2.label === it.color);
+    const variant = color && Array.isArray(p.colorVariants)
+      ? p.colorVariants.find((entry) => String(entry.color || '').toLowerCase() === String(color.name || '').toLowerCase())
+      : null;
+    const sizeSource = variant?.sizes?.length ? variant.sizes : p.sizes;
+    const size = sizeSource.find((z) => String(z.size).toLowerCase() === String(it.size).toLowerCase());
     const qty = Math.min(Math.max(parseInt(it.qty, 10) || 1, 1), 5);
     if (!color || !size) return { error: `Invalid option for ${p.name}.` };
-    if (size.stock < qty) return { error: `${p.name} in size ${size.size} is out of stock or low on stock.` };
+    const availableStock = pickupStore === 'orozo' && size.orozoStock !== undefined
+      ? size.orozoStock
+      : pickupStore === 'kurudu' && size.kuruduStock !== undefined
+        ? size.kuruduStock
+        : size.stock;
+    if (availableStock < qty) {
+      const where = pickupStore ? ` at the ${pickupStore === 'orozo' ? 'Orozo' : 'Kurudu'} store` : '';
+      return { error: `${p.name} (${color.label}, size ${size.size}) is out of stock or low on stock${where}.` };
+    }
     items.push({ slug: p.slug, name: p.name, color: color.label, size: size.size, qty, unitPrice: p.price });
   }
   const subtotal = items.reduce((n, i) => n + i.unitPrice * i.qty, 0);
@@ -54,11 +84,15 @@ export function order(b = {}, shippingFee, freeDeliveryThreshold = FREE_DELIVERY
   if (promoResult.error) return { error: promoResult.error };
   const promo = promoResult.data;
   const discount = promo?.discount || 0;
-  const shipping = delivery === 'ship' && subtotal < freeDeliveryThreshold ? shippingFee : 0;
+  const calculatedShip = Number(shippingFee) > 0
+    ? Number(shippingFee)
+    : calculateDeliveryFee(customer.address, customer.city, shippingFee);
+  const shipping = delivery === 'ship' && subtotal < freeDeliveryThreshold ? calculatedShip : 0;
   return {
     data: {
       customer,
       delivery,
+      ...(pickupStore ? { pickupStore } : {}),
       payment,
       items,
       subtotal,
@@ -81,6 +115,22 @@ function imageUrl(value) {
     || url.includes('..')
   )) return { error: 'Image must be an HTTP(S) URL or an image path.' };
   return { data: url || null };
+}
+
+function sanitizeSizeRows(rawSizes) {
+  return rawSizes.map((row) => {
+    const hasStoreCounts = row?.kuruduStock !== undefined || row?.orozoStock !== undefined;
+    const kuruduStock = row?.kuruduStock !== undefined ? Math.max(0, Math.round(Number(row.kuruduStock) || 0)) : Math.max(0, Math.round(Number(row?.stock) || 0));
+    const orozoStock = row?.orozoStock !== undefined ? Math.max(0, Math.round(Number(row.orozoStock) || 0)) : Math.max(0, Math.round(Number(row?.stock) || 0));
+    const stock = hasStoreCounts ? kuruduStock + orozoStock : Math.max(0, Math.round(Number(row?.stock) || 0));
+    return {
+      size: s(row?.size, 20),
+      stock,
+      kuruduStock,
+      orozoStock,
+      pickup2h: row?.pickup2h !== false,
+    };
+  }).filter((row) => row.size);
 }
 
 function productFields(body = {}, partial = false) {
@@ -127,10 +177,32 @@ function productFields(body = {}, partial = false) {
   if (!partial || has('colors')) {
     const rawColors = Array.isArray(body.colors) ? body.colors : String(body.colors || 'black').split(',');
     const colors = [...new Set(rawColors.map((color) => s(color, 24).toLowerCase()).filter(Boolean))];
-    if (!colors.length || colors.some((color) => !Object.hasOwn(COLORS, color))) {
-      return { error: `Colors must use supported names: ${Object.keys(COLORS).join(', ')}.` };
+    if (!colors.length) {
+      return { error: 'Choose at least one product colour.' };
     }
     data.colors = colors;
+  }
+  if (has('sizes') && Array.isArray(body.sizes)) {
+    data.sizes = sanitizeSizeRows(body.sizes);
+  }
+  if (has('colorVariants') && Array.isArray(body.colorVariants)) {
+    const variants = [];
+    for (const vItem of body.colorVariants) {
+      const color = s(vItem?.color, 24).toLowerCase();
+      if (!color) continue;
+      const imgs = [];
+      for (const rawImg of (Array.isArray(vItem.images) ? vItem.images : [])) {
+        const res = imageUrl(rawImg);
+        if (res.error) return res;
+        if (res.data) imgs.push(res.data);
+      }
+      variants.push({
+        color,
+        images: imgs,
+        ...(Array.isArray(vItem.sizes) ? { sizes: sanitizeSizeRows(vItem.sizes) } : {}),
+      });
+    }
+    data.colorVariants = variants;
   }
   if (!partial || has('sizeType')) {
     const category = data.category || s(body.category, 30) || 'clothing';

@@ -68,6 +68,10 @@ const cfg = () => ({
   paystack: paystack.paystackEnabled(),
   internationalShippingEnabled: false,
   pickup,
+  stores: [
+    { id: 'kurudu', name: 'Kurudu Flagship Store', address: 'Shop 12, Muneerat Plaza, Nyanya-Karshi Road, Kurudu Phase 5, Abuja', phone: '0810 439 6039' },
+    { id: 'orozo', name: 'Orozo Store', address: 'Shop B15, Peace Plaza, Loko, Orozo, Karishi, Abuja', phone: '0903 583 1193' },
+  ],
   pickupMapUrl: process.env.PICKUP_MAP_URL || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(pickup)}`
 });
 const getPublicUpdates = async () => (await list('updates'))
@@ -474,7 +478,9 @@ const adminProductView = (product) => ({
   colors: (product.colors || ['black']).map((color) => typeof color === 'string' ? color : color.name).filter(Boolean),
   sizeType: product.sizeType || (product.sizeChart ? 'waist' : null) || { clothing: 'alpha', shoes: 'shoe', bags: 'one', accessories: 'belt' }[product.category] || 'alpha',
   rangeStart: product.range?.[0] || 36,
-  rangeEnd: product.range?.[1] || 46
+  rangeEnd: product.range?.[1] || 46,
+  ...(Array.isArray(product.sizes) ? { sizes: product.sizes } : {}),
+  ...(Array.isArray(product.colorVariants) ? { colorVariants: product.colorVariants } : {})
 });
 
 r.get('/products', requireStaff, wrap(async (_req, res) => {
@@ -559,9 +565,6 @@ r.post('/promo/validate', wrap(async (req, res) => {
 }));
 
 r.post('/orders', wrap(async (req, res) => {
-  if (req.body?.delivery === 'ship') {
-    return res.status(503).json({ error: 'International checkout is temporarily unavailable while destination shipping rates, delivery times, and customs terms are confirmed.' });
-  }
   await productOverridesReady;
   const user = await getUser(req);
   if (!user) return res.status(401).json({ error: 'Sign in required before checkout.' });
@@ -574,9 +577,13 @@ r.post('/orders', wrap(async (req, res) => {
   const referralCode = String(req.body.referralCode || '').trim().toUpperCase();
   const status = data.payment === 'store' ? 'awaiting_store_payment' : 'pending_payment';
   const row = await add('orders', { userId: user.id, orderNo, trackingId, ...data, ...(referralCode.match(/^RK-[A-Z0-9]{8}$/) ? { referralCode } : {}), status, tracking: initialTracking(status), ...(data.payment === 'store' ? { holdUntil: new Date(Date.now() + 48 * 36e5).toISOString() } : {}) });
-  if (data.payment === 'store') return res.status(201).json({ orderNo, trackingId, subtotal: data.subtotal, discount: data.discount, ...(data.promoCode ? { promoCode: data.promoCode } : {}), total: data.total, pickup: true, holdUntil: row.holdUntil });
+  if (data.payment === 'store') return res.status(201).json({ orderNo, trackingId, subtotal: data.subtotal, discount: data.discount, ...(data.promoCode ? { promoCode: data.promoCode } : {}), total: data.total, pickup: true, pickupStore: data.pickupStore, holdUntil: row.holdUntil });
   try {
-    const t = await paystack.initialize({ email: data.customer.email, amountNaira: data.total, reference: orderNo, callbackUrl: `${origin()}/`, metadata: { orderId: row.id } });
+    const requestedCallback = typeof req.body?.callbackUrl === 'string'
+      && /^https?:\/\/((www\.)?ranktel\.store|localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(req.body.callbackUrl)
+      ? req.body.callbackUrl
+      : `${origin()}/order-confirmed`;
+    const t = await paystack.initialize({ email: data.customer.email, amountNaira: data.total, reference: orderNo, callbackUrl: requestedCallback, metadata: { orderId: row.id } });
     res.status(201).json({ orderNo, trackingId, subtotal: data.subtotal, discount: data.discount, ...(data.promoCode ? { promoCode: data.promoCode } : {}), total: data.total, authorizationUrl: t.authorization_url });
   } catch (e) {
     console.error(e);
@@ -666,7 +673,21 @@ r.get('/orders/verify/:reference', wrap(async (req, res) => {
   const tx = await paystack.verify(req.params.reference);
   const order = await markPaidIfValid(tx);
   if (!order) return res.status(404).json({ error: 'Order not found' });
-  res.json({ orderNo: order.orderNo, trackingId: order.trackingId, status: order.status, total: order.total });
+  res.json({
+    orderNo: order.orderNo,
+    trackingId: order.trackingId,
+    status: order.status,
+    total: order.total,
+    subtotal: order.subtotal,
+    discount: order.discount,
+    shipping: order.shipping,
+    payment: order.payment,
+    delivery: order.delivery,
+    pickup: order.delivery === 'pickup',
+    pickupStore: order.pickupStore || null,
+    items: order.items || [],
+    customer: order.customer || null,
+  });
 }));
 
 r.post('/webhooks/paystack', wrap(async (req, res) => {

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAIN } from './products.js';
+import { MAIN, registerProduct } from './products.js';
 import {
   adminProduct,
   adminProductPatch,
   authCredentials,
+  calculateDeliveryFee,
   forgotPassword,
   FREE_DELIVERY_THRESHOLD,
   hasRecoveryMethod,
@@ -73,9 +74,49 @@ test('admin product validation accepts supported details and rejects invalid pro
   assert.equal(product.data.price, 42000);
   assert.deepEqual(product.data.colors, ['black', 'indigo']);
   assert.equal(product.data.blurb, 'A durable travel bag.');
-  assert.match(adminProductPatch({ colors: 'not-a-color' }).error, /supported names/i);
+  assert.deepEqual(adminProductPatch({ colors: 'cream, camo, burgundy' }).data.colors, ['cream', 'camo', 'burgundy']);
+  const customSizes = adminProduct({
+    name: 'Multi Color Hoodie',
+    category: 'clothing',
+    price: 55000,
+    colors: ['cream', 'camo', 'terracotta', 'midnight'],
+    sizes: [{ size: 'M', stock: 10, kuruduStock: 0, orozoStock: 0, pickup2h: false }],
+    colorVariants: [{ color: 'cream', images: ['https://example.com/cream.jpg'], sizes: [{ size: 'M', stock: 9, kuruduStock: 2, orozoStock: 0, pickup2h: true }] }],
+  });
+  assert.equal(customSizes.data.sizes[0].stock, 0);
+  assert.equal(customSizes.data.sizes[0].pickup2h, false);
+  assert.equal(customSizes.data.colorVariants[0].sizes[0].stock, 2);
+  assert.match(adminProductPatch({ colors: '   ' }).error, /at least one product colour/i);
   assert.match(adminProduct({ name: 'Bad Price', price: -1 }).error, /non-negative/i);
   assert.match(adminProduct({ name: 'Bad Range', category: 'shoes', price: 100, sizeType: 'shoe', rangeStart: 45, rangeEnd: 36 }).error, /ascending/i);
+});
+
+test('delivery zones and per-store variant stock are enforced on orders', () => {
+  assert.equal(calculateDeliveryFee('Shop 12 Kurudu', 'Abuja'), 1500);
+  assert.equal(calculateDeliveryFee('Wuse 2', 'Abuja'), 3500);
+  assert.equal(calculateDeliveryFee('Victoria Island', 'Lagos'), 6500);
+
+  const slug = 'test-variant-tee-check';
+  registerProduct({
+    slug,
+    name: 'Test Variant Tee',
+    category: 'clothing',
+    price: 30000,
+    stock: 'in',
+    colors: ['cream'],
+    sizes: [{ size: 'M', stock: 5, kuruduStock: 5, orozoStock: 0, pickup2h: true }],
+    colorVariants: [{ color: 'cream', images: [], sizes: [{ size: 'M', stock: 2, kuruduStock: 2, orozoStock: 0, pickup2h: true }] }],
+  });
+  const okKurudu = order({ items: [{ slug, color: 'cream', size: 'M', qty: 1 }], customer, delivery: 'pickup', pickupStore: 'kurudu', payment: 'store' }, 0);
+  assert.equal(okKurudu.error, undefined);
+  assert.equal(okKurudu.data.pickupStore, 'kurudu');
+
+  const outOrozo = order({ items: [{ slug, color: 'cream', size: 'M', qty: 1 }], customer, delivery: 'pickup', pickupStore: 'orozo', payment: 'store' }, 0);
+  assert.match(outOrozo.error, /orozo/i);
+
+  const shipFee = order({ items: [{ slug, color: 'cream', size: 'M', qty: 1 }], customer: { ...customer, address: 'Wuse 2, Abuja', city: 'Abuja' }, delivery: 'ship', payment: 'paystack' }, 0);
+  assert.equal(shipFee.data.shipping, 3500);
+  assert.equal(shipFee.data.total, 33500);
 });
 
 test('latest update validation supports create, partial edits, and image removal', () => {

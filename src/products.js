@@ -34,11 +34,43 @@ export const MAIN = {
 
 // ---------- Catalogue (powers the Clothing / Shoes / Bags / Accessories / Sale pages) ----------
 export const COLORS = {
-  indigo: { label: 'Washed Indigo', hex: '#2b3a67' }, black: { label: 'Black', hex: '#15151a' }, ecru: { label: 'Ecru', hex: '#d9d2c2' },
-  grey: { label: 'Stone Grey', hex: '#8b8d93' }, white: { label: 'Off White', hex: '#f1eee8' }, navy: { label: 'Navy', hex: '#1d2a4a' },
-  brown: { label: 'Tobacco', hex: '#7a5638' }, rust: { label: 'Rust', hex: '#b4511f' }, olive: { label: 'Olive', hex: '#5b5f48' },
-  tan: { label: 'Sand', hex: '#b8956a' }, charcoal: { label: 'Charcoal', hex: '#3a3a40' },
+  indigo: { label: 'Washed Indigo', hex: '#2b3a67' },
+  black: { label: 'Black', hex: '#15151a' },
+  ecru: { label: 'Ecru', hex: '#d9d2c2' },
+  cream: { label: 'Cream', hex: '#ebe4d5' },
+  grey: { label: 'Stone Grey', hex: '#8b8d93' },
+  white: { label: 'Off White', hex: '#f1eee8' },
+  navy: { label: 'Navy', hex: '#1d2a4a' },
+  brown: { label: 'Tobacco', hex: '#7a5638' },
+  rust: { label: 'Rust', hex: '#b4511f' },
+  terracotta: { label: 'Terracotta', hex: '#b4511f' },
+  olive: { label: 'Olive', hex: '#5b5f48' },
+  tan: { label: 'Sand', hex: '#b8956a' },
+  charcoal: { label: 'Charcoal', hex: '#3a3a40' },
+  camo: { label: 'Camo', hex: '#4b5320' },
+  burgundy: { label: 'Burgundy', hex: '#6d1a2a' },
+  teal: { label: 'Teal', hex: '#0f766e' },
+  lilac: { label: 'Lilac', hex: '#c4b5fd' },
+  gold: { label: 'Gold', hex: '#d4af37' },
+  red: { label: 'Red', hex: '#dc2626' },
+  yellow: { label: 'Yellow', hex: '#eab308' },
+  blue: { label: 'Blue', hex: '#3b82f6' },
+  green: { label: 'Green', hex: '#16a34a' },
+  purple: { label: 'Purple', hex: '#7e22ce' },
+  pink: { label: 'Pink', hex: '#ec4899' },
+  orange: { label: 'Orange', hex: '#ea580c' },
+  beige: { label: 'Beige', hex: '#d6c7ae' },
+  khaki: { label: 'Khaki', hex: '#9c8f68' },
+  silver: { label: 'Silver', hex: '#cbd5e1' },
 };
+
+export function resolveColor(name) {
+  const clean = String(name || 'black').trim().toLowerCase();
+  if (Object.hasOwn(COLORS, clean)) return { name: clean, ...COLORS[clean] };
+  const label = clean.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  const hex = /^#[0-9a-f]{3,8}$/i.test(clean) ? clean : '#6b7280';
+  return { name: clean, label, hex };
+}
 export const SUBS = {
   clothing: [['baggi-jeans', 'Baggi Jeans'], ['luxury-jackets', 'Luxury Jackets'], ['short-joggers', 'Short Joggers'], ['waterproof', 'Waterproof'], ['shirts', 'Shirts'], ['combat-shorts', 'Combat Shorts'], ['longsleeves', 'Longsleeves']],
   shoes: [['sneakers', 'Sneakers'], ['crocs-mules', 'Crocs & Mules'], ['recovery-slides', 'Recovery Slides'], ['combat-boots', 'Combat Boots'], ['loafers', 'Loafers'], ['leather-sandals', 'Leather Sandals']],
@@ -89,7 +121,7 @@ export const applyProductOverride = (override = {}) => {
         ? override.colors.map((color) => typeof color === 'string' ? color : color.name).filter(Boolean)
         : currentColors.map((color) => typeof color === 'string' ? color : color.name);
       Object.assign(MAIN, override, {
-        colors: colorNames.map((name) => currentColors.find((color) => color.name === name) || { name, ...COLORS[name] }),
+        colors: colorNames.map((name) => currentColors.find((color) => color.name === name) || resolveColor(name)),
         ...(override.kicker ? { eyebrow: override.kicker } : {})
       });
       if (override.image_url || override.img) MAIN.images = [override.image_url || override.img];
@@ -145,6 +177,8 @@ export const registerProduct = (product = {}) => {
     inventoryStock,
     sizeType,
     range: Array.isArray(product.range) ? product.range : sizeType === 'shoe' ? [36, 46] : undefined,
+    sizes: Array.isArray(product.sizes) ? product.sizes : undefined,
+    colorVariants: Array.isArray(product.colorVariants) ? product.colorVariants : undefined,
     compareAt: product.compareAt,
     image_url: product.image_url || product.img || null
   };
@@ -153,24 +187,52 @@ export const registerProduct = (product = {}) => {
 };
 export const stateOf = (i) => i.stock || 'in';
 const metaOf = (i) => (i.range ? `Unisex • ${i.range[0]}-${i.range[1]}` : i.spec);
-export const pub = (i) => ({ slug: i.slug, category: i.category, name: i.name, kicker: i.kicker, blurb: i.blurb, price: i.price, compareAt: i.compareAt, colors: i.colors.map((c) => COLORS[c].hex), badge: i.badge, meta: metaOf(i), img: i.img, stockState: stateOf(i) });
+export const pub = (i) => ({ slug: i.slug, category: i.category, name: i.name, kicker: i.kicker, blurb: i.blurb, price: i.price, compareAt: i.compareAt, colors: i.colors.map((c) => resolveColor(c).hex), badge: i.badge, meta: metaOf(i), img: i.img, stockState: stateOf(i) });
 
 const sizeList = (i) => {
-  if (i.sizeType === 'waist') return [28, 30, 32, 34, 36, 38, 40];
+  if (i.sizeType === 'waist') return [28, 30, 32, 34, 36, 38, 40, 42];
   if (i.sizeType === 'shoe') return Array.from({ length: i.range[1] - i.range[0] + 1 }, (_, n) => i.range[0] + n);
-  if (i.sizeType === 'belt') return [30, 32, 34, 36, 38, 40];
-  if (i.sizeType === 'one') return ['One size'];
+  if (i.sizeType === 'belt') return ['S', 'M', 'L', 'XL'];
+  if (i.sizeType === 'one') return ['One Size'];
   return ['S', 'M', 'L', 'XL', 'XXL'];
 };
-const LABELS = { waist: ['Waist size (inches)', 'Waist'], shoe: ['Shoe size (EU)', 'EU'], belt: ['Belt size (inches)', 'Size'], one: ['Size', 'Size'], alpha: ['Size', 'Size'] };
+const normalizeSizeRow = (row) => {
+  const hasStoreCounts = row?.kuruduStock !== undefined || row?.orozoStock !== undefined;
+  const kuruduStock = row?.kuruduStock !== undefined ? Math.max(0, Math.round(Number(row.kuruduStock) || 0)) : Math.max(0, Math.round(Number(row?.stock) || 0));
+  const orozoStock = row?.orozoStock !== undefined ? Math.max(0, Math.round(Number(row.orozoStock) || 0)) : Math.max(0, Math.round(Number(row?.stock) || 0));
+  const stock = hasStoreCounts ? kuruduStock + orozoStock : Math.max(0, Math.round(Number(row?.stock) || 0));
+  return {
+    size: row.size,
+    stock,
+    kuruduStock,
+    orozoStock,
+    pickup2h: row?.pickup2h !== false,
+  };
+};
+const LABELS = { waist: ['Waist size (inches)', 'Waist'], shoe: ['Shoe size (EU)', 'EU'], belt: ['Belt size', 'Size'], one: ['Size', 'Size'], alpha: ['Size', 'Size'] };
 function build(i) {
   const list = sizeList(i), st = stateOf(i);
-  const sizes = list.map((size, n) => ({ size, stock: st === 'out' ? 0 : st === 'low' && n >= list.length - 2 ? 2 : 20 }));
+  const sizes = Array.isArray(i.sizes) && i.sizes.length
+    ? i.sizes.map(normalizeSizeRow)
+    : list.map((size, n) => ({ size, stock: st === 'out' ? 0 : st === 'low' && n >= list.length - 2 ? 2 : 20, pickup2h: true }));
+  const colorVariants = Array.isArray(i.colorVariants)
+    ? i.colorVariants.map((variant) => ({
+      ...variant,
+      images: Array.isArray(variant.images) ? variant.images.filter(Boolean) : [],
+      ...(Array.isArray(variant.sizes) && variant.sizes.length ? { sizes: variant.sizes.map(normalizeSizeRow) } : {}),
+    }))
+    : undefined;
+  const variantImages = colorVariants
+    ? colorVariants.flatMap((v) => v.images).filter(Boolean)
+    : [];
+  const images = [...new Set([i.img, ...variantImages].filter(Boolean))];
   return {
-    slug: i.slug, eyebrow: i.kicker, name: i.name, price: i.price, compareAt: i.compareAt, images: [i.img],
-    colors: i.colors.map((n) => ({ name: n, ...COLORS[n] })), sizes, sizeLabel: LABELS[i.sizeType][0], sizeShort: LABELS[i.sizeType][1],
+    slug: i.slug, eyebrow: i.kicker, name: i.name, price: i.price, compareAt: i.compareAt, images,
+    colors: i.colors.map((n) => resolveColor(n)),
+    ...(colorVariants ? { colorVariants } : {}),
+    sizes, sizeLabel: LABELS[i.sizeType][0], sizeShort: LABELS[i.sizeType][1],
     fitNote: 'Unisex proportions, cut to drape on all forms.',
-    stockNote: st === 'low' ? 'Low stock — order soon.' : st === 'out' ? 'Currently out of stock.' : 'In stock. Pickup is available in Kurudu, Abuja; international delivery details are being finalized.',
+    stockNote: st === 'low' ? 'Low stock — order soon.' : st === 'out' ? 'Currently out of stock.' : 'In stock. Pickup is available in Kurudu and Orozo, Abuja.',
     accordions: [
       { title: 'Details & engineering', body: [i.kicker, i.spec, i.blurb].filter(Boolean).join('. ') + '.' },
       { title: 'Materials & garment care', body: 'Follow the care label. Wash cold and hang dry to keep shape and colour.' },
