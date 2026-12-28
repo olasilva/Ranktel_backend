@@ -363,17 +363,21 @@ r.post('/auth/email-code/send', emailOtpLimiter, wrap(async (req, res) => {
     }
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto.createHash('sha256').update(`${data.email}:${code}`).digest('hex');
-    await sendResendOtpEmail({ to: data.email, code });
-    await saveOtpChallenge(data.email, {
-      provider: 'resend',
-      codeHash,
-      mode: data.mode,
-      name: data.name,
-      phone: data.phone,
-      issuedAt: now,
-      expiresAt: now + EMAIL_OTP_TTL_MS
-    });
-    return res.json({ ok: true, expiresInSeconds: 60, message: `A 6-digit verification code has been sent to ${data.email}. It expires in 1 minute.` });
+    try {
+      await sendResendOtpEmail({ to: data.email, code });
+      await saveOtpChallenge(data.email, {
+        provider: 'resend',
+        codeHash,
+        mode: data.mode,
+        name: data.name,
+        phone: data.phone,
+        issuedAt: now,
+        expiresAt: now + EMAIL_OTP_TTL_MS
+      });
+      return res.json({ ok: true, expiresInSeconds: 60, message: `A 6-digit verification code has been sent to ${data.email}. It expires in 1 minute.` });
+    } catch (resendError) {
+      console.error('Resend OTP email failed; falling back to Supabase OTP:', resendError.message);
+    }
   }
 
   const client = createIsolatedAuthClient() || supabaseAuth;
