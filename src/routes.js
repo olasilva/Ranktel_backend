@@ -258,6 +258,60 @@ r.post('/auth/login', wrap(async (req, res) => {
 const EMAIL_OTP_TTL_MS = 60 * 1000;
 const emailOtpChallenges = new Map();
 
+async function saveOtpChallenge(emailKey, challenge) {
+  emailOtpChallenges.set(emailKey, challenge);
+  if (!supabase) return;
+  try {
+    await supabase.from('email_otp_challenges').upsert({
+      email: emailKey,
+      provider: challenge.provider,
+      code_hash: challenge.codeHash || null,
+      mode: challenge.mode,
+      name: challenge.name || null,
+      phone: challenge.phone || null,
+      issued_at: new Date(challenge.issuedAt).toISOString(),
+      expires_at: new Date(challenge.expiresAt).toISOString()
+    });
+  } catch {
+    // Fallback to in-memory challenge map if migration 006 is not applied yet.
+  }
+}
+
+async function getOtpChallenge(emailKey) {
+  const mem = emailOtpChallenges.get(emailKey);
+  if (mem) return mem;
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from('email_otp_challenges')
+      .select('provider, code_hash, mode, name, phone, issued_at, expires_at')
+      .eq('email', emailKey)
+      .maybeSingle();
+    if (error || !data) return null;
+    return {
+      provider: data.provider,
+      codeHash: data.code_hash,
+      mode: data.mode,
+      name: data.name,
+      phone: data.phone,
+      issuedAt: Date.parse(data.issued_at),
+      expiresAt: Date.parse(data.expires_at)
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function deleteOtpChallenge(emailKey) {
+  emailOtpChallenges.delete(emailKey);
+  if (!supabase) return;
+  try {
+    await supabase.from('email_otp_challenges').delete().eq('email', emailKey);
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
 const emailOtpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
@@ -310,7 +364,7 @@ r.post('/auth/email-code/send', emailOtpLimiter, wrap(async (req, res) => {
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = crypto.createHash('sha256').update(`${data.email}:${code}`).digest('hex');
     await sendResendOtpEmail({ to: data.email, code });
-    emailOtpChallenges.set(data.email, {
+    await saveOtpChallenge(data.email, {
       provider: 'resend',
       codeHash,
       mode: data.mode,
@@ -343,7 +397,7 @@ r.post('/auth/email-code/send', emailOtpLimiter, wrap(async (req, res) => {
     return res.status(502).json({ error: 'Could not send verification code right now. Please try again.' });
   }
 
-  emailOtpChallenges.set(data.email, {
+  await saveOtpChallenge(data.email, {
     provider: 'supabase',
     mode: data.mode,
     name: data.name,
@@ -364,12 +418,12 @@ r.post('/auth/email-code/verify', emailOtpLimiter, wrap(async (req, res) => {
   const { data, error } = v.emailCodeVerify(req.body);
   if (error) return res.status(400).json({ error });
 
-  const challenge = emailOtpChallenges.get(data.email);
+  const challenge = await getOtpChallenge(data.email);
   if (!challenge) {
     return res.status(400).json({ error: 'Please request a verification code first.' });
   }
   if (Date.now() > challenge.expiresAt) {
-    emailOtpChallenges.delete(data.email);
+    await deleteOtpChallenge(data.email);
     return res.status(400).json({ error: 'Verification code has expired (1 minute limit). Please request a new code.' });
   }
 
@@ -378,7 +432,7 @@ r.post('/auth/email-code/verify', emailOtpLimiter, wrap(async (req, res) => {
     if (attemptHash !== challenge.codeHash) {
       return res.status(401).json({ error: 'Incorrect verification code. Please check your email and try again.' });
     }
-    emailOtpChallenges.delete(data.email);
+    await deleteOtpChallenge(data.email);
 
     if (challenge.mode === 'signup') {
       const created = await supabase.auth.admin.createUser({
@@ -419,7 +473,7 @@ r.post('/auth/email-code/verify', emailOtpLimiter, wrap(async (req, res) => {
   if (verified.error || !verified.data?.session || !verified.data?.user) {
     return res.status(401).json({ error: 'Incorrect or expired verification code. Please try again.' });
   }
-  emailOtpChallenges.delete(data.email);
+  await deleteOtpChallenge(data.email);
 
   if (challenge.mode === 'signup' && challenge.name) {
     await supabase.auth.admin.updateUserById(verified.data.user.id, {
