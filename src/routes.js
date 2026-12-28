@@ -567,7 +567,7 @@ r.post('/promo/validate', wrap(async (req, res) => {
 r.post('/orders', wrap(async (req, res) => {
   await productOverridesReady;
   const user = await getUser(req);
-  if (!user) return res.status(401).json({ error: 'Sign in required before checkout.' });
+  if (!user) return res.status(401).json({ error: 'Please sign in first before checkout.' });
   if (Array.isArray(req.body?.items) && req.body.items.some((item) => archivedProductSlugs.has(item.slug))) return res.status(400).json({ error: 'An item in your bag is no longer available.' });
   const { data, error } = v.order(req.body, shippingFee(), v.FREE_DELIVERY_THRESHOLD);
   if (error) return res.status(400).json({ error });

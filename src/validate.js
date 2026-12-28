@@ -60,12 +60,17 @@ export function order(b = {}, shippingFee, freeDeliveryThreshold = FREE_DELIVERY
     const p = getProduct(it.slug);
     if (!p) return { error: 'An item in your bag is no longer available.' };
     if (p.stock === 'out') return { error: `${p.name} is currently out of stock.` };
-    const color = p.colors.find((c2) => c2.name === String(it.color || '').toLowerCase() || c2.name === it.color || c2.label === it.color);
+    const reqColor = String(it.color || '').trim().toLowerCase();
+    const color = (reqColor && reqColor !== 'default')
+      ? p.colors.find((c2) => String(c2.name || '').toLowerCase() === reqColor || String(c2.label || '').toLowerCase() === reqColor)
+      : p.colors[0];
     const variant = color && Array.isArray(p.colorVariants)
       ? p.colorVariants.find((entry) => String(entry.color || '').toLowerCase() === String(color.name || '').toLowerCase())
       : null;
     const sizeSource = variant?.sizes?.length ? variant.sizes : p.sizes;
-    const size = sizeSource.find((z) => String(z.size).toLowerCase() === String(it.size).toLowerCase());
+    const reqSize = String(it.size ?? '').trim().toLowerCase();
+    const size = sizeSource.find((z) => String(z.size).trim().toLowerCase() === reqSize)
+      || (sizeSource.length === 1 && (!reqSize || reqSize.includes('one')) ? sizeSource[0] : null);
     const qty = Math.min(Math.max(parseInt(it.qty, 10) || 1, 1), 5);
     if (!color || !size) return { error: `Invalid option for ${p.name}.` };
     const availableStock = pickupStore === 'orozo' && size.orozoStock !== undefined
