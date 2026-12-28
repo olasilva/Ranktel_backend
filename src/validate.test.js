@@ -6,6 +6,8 @@ import {
   adminProductPatch,
   authCredentials,
   calculateDeliveryFee,
+  emailCodeRequest,
+  emailCodeVerify,
   forgotPassword,
   FREE_DELIVERY_THRESHOLD,
   hasRecoveryMethod,
@@ -160,6 +162,14 @@ test('promo code RANKTEL10 applies 10% off the server product price', () => {
 
   assert.equal(promoDiscount('', 50000).data, null);
   assert.equal(promoDiscount('RANKTEL10', 65000).data.discount, 6500);
+});
+
+test('email code request and verify enforce valid email, signup name, and 6-digit code', () => {
+  assert.match(emailCodeRequest({ email: 'bad' }).error, /valid email/i);
+  assert.match(emailCodeRequest({ email: 'a@b.com', mode: 'signup', name: '' }).error, /name/i);
+  assert.equal(emailCodeRequest({ email: 'a@b.com', mode: 'signin' }).data.mode, 'signin');
+  assert.match(emailCodeVerify({ email: 'a@b.com', code: '12' }).error, /6-digit/i);
+  assert.equal(emailCodeVerify({ email: 'a@b.com', code: '123 456' }).data.code, '123456');
 });
 
 test('password reset validation checks email, token, password, and recovery JWT claims', () => {

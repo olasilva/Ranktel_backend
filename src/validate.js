@@ -274,6 +274,30 @@ export function authCredentials(b = {}) {
   return { data: { email: emailResult.data, password, name, phone } };
 }
 
+export function emailCodeRequest(b = {}) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'Email address is required.' };
+  const emailResult = email(b.email);
+  if (emailResult.error) return { error: emailResult.error };
+  const mode = b.mode === 'signup' ? 'signup' : 'signin';
+  const name = s(b.name ?? b.full_name ?? b.fullName, 100);
+  const phone = s(b.phone ?? b.phone_number, 30);
+  if (mode === 'signup') {
+    if (name.length < 2) return { error: 'Please enter your name.' };
+    if (phone && !phoneOk(phone)) return { error: 'Please enter a valid phone number.' };
+  }
+  return { data: { email: emailResult.data, mode, name, phone } };
+}
+
+export function emailCodeVerify(b = {}) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'Email and verification code are required.' };
+  const emailResult = email(b.email);
+  if (emailResult.error) return { error: emailResult.error };
+  const code = String(b.code ?? b.token ?? '').replace(/\s+/g, '');
+  if (!/^\d{6,8}$/.test(code)) return { error: 'Enter the 6-digit verification code sent to your email.' };
+  const mode = b.mode === 'signup' ? 'signup' : 'signin';
+  return { data: { email: emailResult.data, code, mode } };
+}
+
 export function forgotPassword(b = {}) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'Email address is required.' };
   return email(b.email);

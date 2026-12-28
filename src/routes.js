@@ -255,6 +255,186 @@ r.post('/auth/login', wrap(async (req, res) => {
   res.json(authResult(signedIn.data.session, signedIn.data.user));
 }));
 
+const EMAIL_OTP_TTL_MS = 60 * 1000;
+const emailOtpChallenges = new Map();
+
+const emailOtpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many verification code requests. Please wait a few minutes and try again.' }
+});
+
+async function sendResendOtpEmail({ to, code }) {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const from = String(process.env.RESEND_FROM_EMAIL || 'Ranktel Collection <onboarding@resend.dev>').trim();
+  if (!apiKey) return false;
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject: `Your Ranktel verification code: ${code}`,
+      html: `<div style="font-family:Arial,sans-serif;padding:24px;background:#08090d;color:#f5f5f4;">
+        <h2 style="margin:0 0 12px;letter-spacing:2px;">RANKTEL COLLECTION</h2>
+        <p style="color:#a1a1aa;">Use this verification code to continue:</p>
+        <p style="font-size:32px;font-weight:bold;letter-spacing:6px;color:#ff7a1a;margin:20px 0;">${code}</p>
+        <p style="color:#a1a1aa;font-size:13px;">This code is random and expires in <b>1 minute</b>. If you did not request it, ignore this email.</p>
+      </div>`
+    })
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Resend email failed (${res.status}): ${errText}`);
+  }
+  return true;
+}
+
+r.post('/auth/email-code/send', emailOtpLimiter, wrap(async (req, res) => {
+  if (!supabase || !supabaseAuth) return authUnavailable(res);
+  const { data, error } = v.emailCodeRequest(req.body);
+  if (error) return res.status(400).json({ error });
+
+  const now = Date.now();
+  const resendEnabled = Boolean(String(process.env.RESEND_API_KEY || '').trim());
+
+  if (resendEnabled) {
+    if (data.mode === 'signin') {
+      const { data: usersData, error: listErr } = await authCall('user lookup', () => supabase.auth.admin.listUsers({ perPage: 1000 }));
+      if (listErr) return res.status(502).json({ error: 'Could not verify account right now.' });
+      const exists = usersData.users.some((u) => u.email?.toLowerCase() === data.email);
+      if (!exists) return res.status(404).json({ error: 'No account found with this email. Please sign up first.' });
+    }
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = crypto.createHash('sha256').update(`${data.email}:${code}`).digest('hex');
+    await sendResendOtpEmail({ to: data.email, code });
+    emailOtpChallenges.set(data.email, {
+      provider: 'resend',
+      codeHash,
+      mode: data.mode,
+      name: data.name,
+      phone: data.phone,
+      issuedAt: now,
+      expiresAt: now + EMAIL_OTP_TTL_MS
+    });
+    return res.json({ ok: true, expiresInSeconds: 60, message: `A 6-digit verification code has been sent to ${data.email}. It expires in 1 minute.` });
+  }
+
+  const client = createIsolatedAuthClient() || supabaseAuth;
+  const otpResult = await authCall('email verification code', () => client.auth.signInWithOtp({
+    email: data.email,
+    options: {
+      shouldCreateUser: data.mode === 'signup',
+      ...(data.mode === 'signup' ? { data: { name: data.name, full_name: data.name, phone: data.phone || null } } : {})
+    }
+  }));
+
+  if (otpResult.error) {
+    const msg = otpResult.error.message || '';
+    if (otpResult.error.code === 'otp_disabled' || /signups not allowed|user not found/i.test(msg)) {
+      return res.status(404).json({ error: 'No account found with this email. Please sign up first.' });
+    }
+    if (otpResult.error.status === 429 || /rate limit/i.test(msg)) {
+      return res.status(429).json({ error: 'Please wait a moment before requesting another code.' });
+    }
+    console.error('Supabase email OTP send failed:', otpResult.error);
+    return res.status(502).json({ error: 'Could not send verification code right now. Please try again.' });
+  }
+
+  emailOtpChallenges.set(data.email, {
+    provider: 'supabase',
+    mode: data.mode,
+    name: data.name,
+    phone: data.phone,
+    issuedAt: now,
+    expiresAt: now + EMAIL_OTP_TTL_MS
+  });
+
+  res.json({
+    ok: true,
+    expiresInSeconds: 60,
+    message: `A verification code has been sent to ${data.email}. It expires in 1 minute.`
+  });
+}));
+
+r.post('/auth/email-code/verify', emailOtpLimiter, wrap(async (req, res) => {
+  if (!supabase || !supabaseAuth) return authUnavailable(res);
+  const { data, error } = v.emailCodeVerify(req.body);
+  if (error) return res.status(400).json({ error });
+
+  const challenge = emailOtpChallenges.get(data.email);
+  if (!challenge) {
+    return res.status(400).json({ error: 'Please request a verification code first.' });
+  }
+  if (Date.now() > challenge.expiresAt) {
+    emailOtpChallenges.delete(data.email);
+    return res.status(400).json({ error: 'Verification code has expired (1 minute limit). Please request a new code.' });
+  }
+
+  if (challenge.provider === 'resend') {
+    const attemptHash = crypto.createHash('sha256').update(`${data.email}:${data.code}`).digest('hex');
+    if (attemptHash !== challenge.codeHash) {
+      return res.status(401).json({ error: 'Incorrect verification code. Please check your email and try again.' });
+    }
+    emailOtpChallenges.delete(data.email);
+
+    if (challenge.mode === 'signup') {
+      const created = await supabase.auth.admin.createUser({
+        email: data.email,
+        email_confirm: true,
+        user_metadata: { name: challenge.name, full_name: challenge.name, phone: challenge.phone || null }
+      });
+      if (created.error && !['email_exists', 'user_already_exists'].includes(created.error.code)) {
+        return res.status(502).json({ error: 'Could not complete account creation.' });
+      }
+    }
+
+    const linkRes = await authCall('session link generation', () => supabase.auth.admin.generateLink({
+      type: 'magiclink',
+      email: data.email
+    }));
+    const tokenHash = linkRes.data?.properties?.hashed_token;
+    if (linkRes.error || !tokenHash) {
+      return res.status(502).json({ error: 'Could not start your session. Please try again.' });
+    }
+    const client = createIsolatedAuthClient() || supabaseAuth;
+    const verified = await authCall('session exchange', () => client.auth.verifyOtp({
+      token_hash: tokenHash,
+      type: 'magiclink'
+    }));
+    if (verified.error || !verified.data?.session || !verified.data?.user) {
+      return res.status(502).json({ error: 'Could not complete sign-in. Please try again.' });
+    }
+    return res.json(authResult(verified.data.session, verified.data.user));
+  }
+
+  const client = createIsolatedAuthClient() || supabaseAuth;
+  const verified = await authCall('email code verification', () => client.auth.verifyOtp({
+    email: data.email,
+    token: data.code,
+    type: 'email'
+  }));
+  if (verified.error || !verified.data?.session || !verified.data?.user) {
+    return res.status(401).json({ error: 'Incorrect or expired verification code. Please try again.' });
+  }
+  emailOtpChallenges.delete(data.email);
+
+  if (challenge.mode === 'signup' && challenge.name) {
+    await supabase.auth.admin.updateUserById(verified.data.user.id, {
+      user_metadata: {
+        ...verified.data.user.user_metadata,
+        name: challenge.name,
+        full_name: challenge.name,
+        ...(challenge.phone ? { phone: challenge.phone } : {})
+      }
+    }).catch(() => null);
+  }
+
+  res.json(authResult(verified.data.session, verified.data.user));
+}));
+
 r.post('/auth/forgot-password', passwordResetLimiter, wrap(async (req, res) => {
   if (!supabaseAuth) return authUnavailable(res);
   const { data: email, error } = v.forgotPassword(req.body);
