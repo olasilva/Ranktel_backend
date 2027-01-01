@@ -262,7 +262,7 @@ async function saveOtpChallenge(emailKey, challenge) {
   emailOtpChallenges.set(emailKey, challenge);
   if (!supabase) return;
   try {
-    await supabase.from('email_otp_challenges').upsert({
+    const { error } = await supabase.from('email_otp_challenges').upsert({
       email: emailKey,
       provider: challenge.provider,
       code_hash: challenge.codeHash || null,
@@ -272,8 +272,11 @@ async function saveOtpChallenge(emailKey, challenge) {
       issued_at: new Date(challenge.issuedAt).toISOString(),
       expires_at: new Date(challenge.expiresAt).toISOString()
     });
-  } catch {
-    // Fallback to in-memory challenge map if migration 006 is not applied yet.
+    if (error) {
+      console.error('Could not persist email OTP challenge:', error.message);
+    }
+  } catch (error) {
+    console.error('Could not persist email OTP challenge:', error.message);
   }
 }
 
@@ -287,7 +290,11 @@ async function getOtpChallenge(emailKey) {
       .select('provider, code_hash, mode, name, phone, issued_at, expires_at')
       .eq('email', emailKey)
       .maybeSingle();
-    if (error || !data) return null;
+    if (error) {
+      console.error('Could not load email OTP challenge:', error.message);
+      return null;
+    }
+    if (!data) return null;
     return {
       provider: data.provider,
       codeHash: data.code_hash,
@@ -297,7 +304,8 @@ async function getOtpChallenge(emailKey) {
       issuedAt: Date.parse(data.issued_at),
       expiresAt: Date.parse(data.expires_at)
     };
-  } catch {
+  } catch (error) {
+    console.error('Could not load email OTP challenge:', error.message);
     return null;
   }
 }
@@ -306,9 +314,12 @@ async function deleteOtpChallenge(emailKey) {
   emailOtpChallenges.delete(emailKey);
   if (!supabase) return;
   try {
-    await supabase.from('email_otp_challenges').delete().eq('email', emailKey);
-  } catch {
-    // Ignore cleanup errors.
+    const { error } = await supabase.from('email_otp_challenges').delete().eq('email', emailKey);
+    if (error) {
+      console.error('Could not delete email OTP challenge:', error.message);
+    }
+  } catch (error) {
+    console.error('Could not delete email OTP challenge:', error.message);
   }
 }
 
